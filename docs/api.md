@@ -6,7 +6,7 @@ The public inbox reads JSON under `/v1` without cookies. Resend submits signed d
 
 ## GET /v1/health
 
-Returns `200` with `{"status":"ok","storage":"postgresql"}` after the API opens PostgreSQL and initializes its schema. This liveness check does not query the database on every Render probe.
+Returns `200` with `{"status":"ok","storage":"postgresql"}` after the API opens PostgreSQL and initializes its schema. The liveness response precedes the write to the global traffic counter.
 
 ## GET /v1/priority
 
@@ -54,6 +54,6 @@ Browser requests to these routes use `credentials: 'include'` and the configured
 | `GET /v1/usage/me` · `GET /v1/classifications` | Return the caller's server-tracked functional API consumption (`requests`, `freeLimit: 20`, `remainingFreeCalls`, `limitExceeded`, `warning`, plus classification `successful`, `lastRequest`, and `netlifyCreditBalance`), or their latest 50 non-deleted successful decisions. `GET /v1/usage/me` is excluded from counting so checking usage does not consume free calls. Authenticated responses also expose `X-API-Usage-Count`, `X-API-Free-Limit`, and `X-API-Limit-Exceeded` headers; service continues uninterrupted after 20 free calls. |
 | `PUT /v1/classifications/:id` | Update the `tier` (`Emergency`, `Urgent`, or `Routine`) of one of the caller's own saved classifications. Returns `200` with the updated record, `400` for an invalid UUID or tier, `401` if unauthenticated, `403` if owned by another user, or `404` if missing or deleted. |
 | `DELETE /v1/classifications/:id` | Soft-delete one of the caller's own saved classifications so it no longer appears in `GET /v1/classifications` while preserving usage audit records. Returns `204`, `400` for an invalid UUID, `401` if unauthenticated, `403` if owned by another user, or `404` if missing or already deleted. |
-| `GET /v1/admin/dashboard` | Administrators can read server-side endpoint request statistics (`endpoints`: HTTP `method`, normalized `endpoint`, and `requests`, including `0`-hit tracked routes) alongside registered accounts (`users`), their roles, registration dates, and total requests across all tracked authenticated functional endpoints. Excludes health probes, authentication/session endpoints, documentation routes, CORS preflight, and `401`/`403` rejections. |
+| `GET /v1/admin/dashboard` | Administrators see each versioned API operation and its completed request count, including zero-traffic routes, health probes, authentication and errors. Parameter values share one route total. A refresh appears in the next snapshot. Documentation, preflight and unknown routes are outside the API totals. The user table shows account IDs, emails, roles, registration dates and counted functional requests. |
 
 `GET /v1/usage/me` also includes `netlifyCreditBalance`, shared across signed-in accounts. It contains the last observed balance as an exact decimal string (`remaining`) and its timestamp with time zone (`checkedAt`), or is `null` until the first manual check. Submitting a classification updates the caller’s request statistics. The team balance changes when a maintainer records a new reading from Netlify.

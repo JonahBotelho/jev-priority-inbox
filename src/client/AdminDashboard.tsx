@@ -9,6 +9,7 @@ type DescribeError = (error: unknown) => string;
 type DashboardPayload = Omit<PortalDashboard, 'endpoints'> & { endpoints?: EndpointStat[] };
 
 const formatTimestamp = (value: string) => new Date(value).toLocaleString();
+const trafficPercent = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 1 });
 
 export function AdminDashboard({ describeError }: { describeError: DescribeError }) {
   const [data, setData] = useState<DashboardPayload>();
@@ -69,7 +70,6 @@ function EndpointStatisticsSection({ endpoints }: { endpoints?: EndpointStat[] }
   }
 
   const totalRequests = endpoints.reduce((sum, item) => sum + item.requests, 0);
-  const maxRequests = endpoints.reduce((max, item) => Math.max(max, item.requests), 0);
 
   return <section aria-labelledby="endpoint-stats-heading">
     <div className="portal-section-header">
@@ -84,13 +84,16 @@ function EndpointStatisticsSection({ endpoints }: { endpoints?: EndpointStat[] }
         <th className="portal-numeric">{labels.totalRequests}</th>
       </tr></thead>
       <tbody>{endpoints.map(stat => {
-        const sharePercent = maxRequests > 0 ? Math.round((stat.requests / maxRequests) * 100) : 0;
+        const share = totalRequests > 0 ? stat.requests / totalRequests : 0;
         return <tr key={`${stat.method} ${stat.endpoint}`}>
           <td><span className={`portal-method ${stat.method.toLowerCase()}`}>{stat.method}</span></td>
           <td className="portal-endpoint"><code>{stat.endpoint}</code></td>
           <td className="portal-share-col">
-            <div className="portal-share-track" aria-hidden="true">
-              <div className="portal-share-fill" style={{ width: `${sharePercent}%` }} />
+            <div className="portal-share">
+              <div className="portal-share-track" aria-hidden="true">
+                <div className="portal-share-fill" style={{ width: `${share * 100}%` }} />
+              </div>
+              <span>{trafficPercent.format(share)}</span>
             </div>
           </td>
           <td className="portal-numeric">{stat.requests}</td>
@@ -105,12 +108,14 @@ function RegisteredUsersSection({ users }: { users: PortalDashboard['users'] }) 
     <h2 id="registered-users-heading">{labels.accounts}</h2>
     <div className="portal-table-wrap"><table>
       <thead><tr>
+        <th>{labels.userId}</th>
         <th>{labels.email}</th>
         <th>{labels.role}</th>
         <th>{labels.joined}</th>
         <th className="portal-numeric">{labels.requestCount}</th>
       </tr></thead>
       <tbody>{users.map(user => <tr key={user.id}>
+        <td className="portal-account-id"><code>{user.id}</code></td>
         <td>{user.email}</td>
         <td>{user.role === 'admin' ? labels.admin : labels.user}</td>
         <td>{formatTimestamp(user.createdAt)}</td>

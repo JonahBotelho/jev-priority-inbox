@@ -58,7 +58,7 @@ test('EndpointStatsTracker includes PUT and DELETE /v1/classifications/:id in ca
   assert.equal(emptyCatalog.find(item => item.method === 'PUT' && item.endpoint === '/v1/classifications/:id')?.requests, 0);
   assert.equal(emptyCatalog.find(item => item.method === 'DELETE' && item.endpoint === '/v1/classifications/:id')?.requests, 0);
 
-  // Rejected 401 and 403 calls must not count.
+  // Rejections increase global traffic without spending a user's allowance.
   assert.equal((await fetch(`${origin}/v1/classifications/id-1`, { method: 'PUT' })).status, 401);
   assert.equal((await fetch(`${origin}/v1/classifications/id-1`, { method: 'PUT', headers: { 'x-user': 'other' } })).status, 403);
   assert.equal((await fetch(`${origin}/v1/classifications/id-1`, { method: 'DELETE', headers: { 'x-user': 'other' } })).status, 403);
@@ -69,8 +69,8 @@ test('EndpointStatsTracker includes PUT and DELETE /v1/classifications/:id in ca
   assert.equal((await fetch(`${origin}/v1/classifications/11111111-1111-4111-8111-111111111111`, { method: 'DELETE', headers: { 'x-user': 'owner' } })).status, 204);
 
   await tracker.flush();
-  assert.equal(counts.get('PUT /v1/classifications/:id'), 2);
-  assert.equal(counts.get('DELETE /v1/classifications/:id'), 1);
+  assert.equal(counts.get('PUT /v1/classifications/:id'), 4);
+  assert.equal(counts.get('DELETE /v1/classifications/:id'), 2);
   assert.equal(userCounts.get('owner'), 3);
   assert.equal(userCounts.get('other'), undefined);
 });

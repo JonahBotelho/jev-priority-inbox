@@ -8,7 +8,7 @@ export interface EndpointStatsStore {
 }
 
 const trackedMethods = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']);
-const excludedEndpoints = new Set([
+const quotaFreeEndpoints = new Set([
   '/v1/health',
   '/v1/auth/register',
   '/v1/auth/login',
@@ -20,15 +20,28 @@ const excludedEndpoints = new Set([
 
 export class EndpointStatsTracker {
   static readonly trackedCatalog: readonly TrackedRoute[] = [
+    { method: 'GET', endpoint: '/v1/health' },
     { method: 'GET', endpoint: '/v1/priority' },
     { method: 'POST', endpoint: '/v1/inbound' },
+    { method: 'POST', endpoint: '/v1/auth/register' },
+    { method: 'POST', endpoint: '/v1/auth/login' },
+    { method: 'POST', endpoint: '/v1/auth/logout' },
+    { method: 'GET', endpoint: '/v1/auth/me' },
     { method: 'POST', endpoint: '/v1/classify' },
     { method: 'POST', endpoint: '/v1/demo/inference' },
     { method: 'POST', endpoint: '/v1/demo/receipts' },
     { method: 'GET', endpoint: '/v1/classifications' },
     { method: 'PUT', endpoint: '/v1/classifications/:id' },
     { method: 'DELETE', endpoint: '/v1/classifications/:id' },
+    { method: 'GET', endpoint: '/v1/usage/me' },
+    { method: 'GET', endpoint: '/v1/admin/dashboard' },
   ];
+
+  // CORS and JSON middleware can finish a recognized request before Express sets req.route.
+  private static readonly catalogMatchers = EndpointStatsTracker.trackedCatalog.map(route => ({
+    ...route,
+    pattern: new RegExp(`^${route.endpoint.replace(/:\w+/g, '[^/]+')}/?$`, 'i'),
+  }));
 
   private readonly pendingPublic = new Set<Promise<unknown>>();
   private readonly pendingByUser = new Map<string, Set<Promise<unknown>>>();
@@ -69,12 +82,10 @@ export class EndpointStatsTracker {
   }
 
   async flush(): Promise<void> {
-    // Drain all in-flight telemetry writes before the admin dashboard reads global totals.
-    while (this.pendingPublic.size > 0 || this.pendingByUser.size > 0) {
-      const batch: Promise<unknown>[] = [...this.pendingPublic];
-      for (const userWrites of this.pendingByUser.values()) batch.push(...userWrites);
-      await Promise.all(batch);
-    }
+    // Include writes already in flight when the snapshot starts, even under continuous traffic.
+    const pending = [...this.pendingPublic];
+    for (const writes of this.pendingByUser.values()) pending.push(...writes);
+    await Promise.all(pending);
   }
 
   private interceptResponse(req: Request, res: Response): void {
@@ -84,13 +95,12 @@ export class EndpointStatsTracker {
         return (originalEnd as (...params: unknown[]) => Response)(...args);
       }
       res.locals.endpointEndHandled = true;
-      const userId = typeof res.locals.user?.id === 'string' ? res.locals.user.id : undefined;
       const method = req.method.toUpperCase();
       const endpoint = this.resolveEndpoint(req, res);
-      const shouldCount = Boolean(endpoint && this.shouldRecord(method, endpoint, res.statusCode));
+      const userId = endpoint && this.quotaUser(res, endpoint);
 
-      if (!userId || !shouldCount) {
-        if (userId && typeof res.locals.apiRequests === 'number') {
+      if (!endpoint || !userId) {
+        if (res.locals.user && typeof res.locals.apiRequests === 'number') {
           this.setUsageHeaders(res, res.locals.apiRequests);
         }
         return (originalEnd as (...params: unknown[]) => Response)(...args);
@@ -98,7 +108,7 @@ export class EndpointStatsTracker {
 
       // Commit authenticated usage before sending headers so concurrent requests emit committed totals.
       res.locals.endpointRecorded = true;
-      void this.trackWrite(method, endpoint!, userId).then(committedTotal => {
+      void this.trackWrite(method, endpoint, userId).then(committedTotal => {
         if (!res.headersSent && !res.destroyed) {
           const reportedTotal = typeof committedTotal === 'number' ? committedTotal : res.locals.apiRequests;
           if (typeof reportedTotal === 'number') this.setUsageHeaders(res, reportedTotal);
@@ -113,10 +123,9 @@ export class EndpointStatsTracker {
     if (res.locals.endpointRecorded) return;
     const method = req.method.toUpperCase();
     const endpoint = this.resolveEndpoint(req, res);
-    if (!endpoint || !this.shouldRecord(method, endpoint, res.statusCode)) return;
+    if (!endpoint) return;
 
-    const userId = typeof res.locals.user?.id === 'string' ? res.locals.user.id : undefined;
-    void this.trackWrite(method, endpoint, userId);
+    void this.trackWrite(method, endpoint, this.quotaUser(res, endpoint));
   }
 
   private trackWrite(method: string, endpoint: string, userId?: string): Promise<number | undefined> {
@@ -153,18 +162,19 @@ export class EndpointStatsTracker {
   }
 
   private resolveEndpoint(req: Request, res: Response): string | undefined {
+    if (!trackedMethods.has(req.method)) return undefined;
     const routePath = req.route?.path;
-    if (typeof routePath !== 'string') return undefined;
-    const prefix = typeof res.locals.endpointPrefix === 'string' ? res.locals.endpointPrefix : '';
-    const combined = `${prefix}${routePath}`;
-    return combined.length > 1 ? combined.replace(/\/+$/, '') : combined;
+    if (typeof routePath === 'string') {
+      const endpoint = `${res.locals.endpointPrefix}${routePath}`.replace(/\/+$/, '');
+      return endpoint.startsWith('/v1/') ? endpoint : undefined;
+    }
+    const path = req.originalUrl.split('?', 1)[0];
+    return EndpointStatsTracker.catalogMatchers.find(route =>
+      route.method === req.method && route.pattern.test(path))?.endpoint;
   }
 
-  private shouldRecord(method: string, endpoint: string, statusCode: number): boolean {
-    if (!trackedMethods.has(method)) return false;
-    if (statusCode === 401 || statusCode === 403) return false;
-    if (excludedEndpoints.has(endpoint)) return false;
-    if (endpoint === '/doc' || endpoint.startsWith('/doc/')) return false;
-    return true;
+  private quotaUser(res: Response, endpoint: string): string | undefined {
+    if (quotaFreeEndpoints.has(endpoint) || res.statusCode === 401 || res.statusCode === 403) return undefined;
+    return typeof res.locals.user?.id === 'string' ? res.locals.user.id : undefined;
   }
 }
