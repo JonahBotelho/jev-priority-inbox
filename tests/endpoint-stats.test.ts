@@ -6,7 +6,7 @@ import express from 'express';
 import { createPublicInboxApi } from '../src/server/http/PublicInboxApi.js';
 import { PublicPriorityInbox } from '../src/server/application/PublicPriorityInbox.js';
 import { PortalApi } from '../src/server/application/PortalApi.js';
-import { EndpointStatsTracker } from '../src/server/application/EndpointStatsTracker.js';
+import { openApiDocument } from '../src/server/http/ApiDocumentation.js';
 import { PostgresPortal } from '../src/server/infrastructure/PostgresPortal.js';
 import type { EndpointStat, PortalDashboard } from '../src/shared/portal.js';
 import { createTestStore } from './postgres-fixture.js';
@@ -23,7 +23,7 @@ function findStat(endpoints: EndpointStat[], method: string, endpoint: string): 
   return endpoints.find(item => item.method === method && item.endpoint === endpoint);
 }
 
-test('endpoint statistics track authorized functional routes, exclude auth/health/admin/401/403, and persist across restarts', async t => {
+test('the dashboard lists every documented operation and persists completed requests independently of user quotas', async t => {
   const database = await createTestStore();
   t.after(() => database.pool.end());
   const inbox = await PublicPriorityInbox.open(database);
@@ -55,10 +55,14 @@ test('endpoint statistics track authorized functional routes, exclude auth/healt
   const initialDashboard = await fetch(`${origin}/v1/admin/dashboard`, { headers: { Cookie: adminCookie } });
   assert.equal(initialDashboard.status, 200);
   const initial = await initialDashboard.json() as PortalDashboard;
-  assert.equal(initial.endpoints.length, EndpointStatsTracker.trackedCatalog.length);
-  for (const stat of initial.endpoints) assert.equal(stat.requests, 0);
+  const documented = Object.entries(openApiDocument.paths).flatMap(([path, operation]) =>
+    Object.keys(operation).filter(key => key !== 'parameters')
+      .map(method => method.toUpperCase() + ' ' + path.replace(/\{(\w+)\}/g, ':$1')));
+  assert.deepEqual(initial.endpoints.map(stat => stat.method + ' ' + stat.endpoint).sort(), documented.sort());
+  assert.equal(findStat(initial.endpoints, 'POST', '/v1/auth/login')?.requests, 1);
+  assert.equal(initial.endpoints.reduce((sum, stat) => sum + stat.requests, 0), 1);
 
-  // Trigger excluded traffic: health checks, docs, CORS preflight, 404, 401 and 403 rejections, auth/me.
+  // Include API errors that occur before Express enters the route. Ignore unrelated paths and preflight.
   assert.equal((await fetch(`${origin}/v1/health`)).status, 200);
   assert.equal((await fetch(`${origin}/doc`)).status, 200);
   assert.equal((await fetch(`${origin}/doc/openapi.json`)).status, 200);
@@ -67,6 +71,9 @@ test('endpoint statistics track authorized functional routes, exclude auth/healt
   assert.equal((await fetch(`${origin}/v1/classify`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status, 401);
   assert.equal((await fetch(`${origin}/v1/classifications`, { headers: { Origin: 'https://blocked.example' } })).status, 403);
   assert.equal((await fetch(`${origin}/v1/classify`, { method: 'OPTIONS', headers: { Origin: testEnv.CLIENT_ORIGIN } })).status, 204);
+  assert.equal((await fetch(`${origin}/v1/classifications/bad-id?detail=yes`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: '{',
+  })).status, 400);
 
   // Trigger counted functional traffic, including query strings and parameterized routes.
   assert.equal((await fetch(`${origin}/v1/priority`)).status, 200);
@@ -80,20 +87,24 @@ test('endpoint statistics track authorized functional routes, exclude auth/healt
   const updatedDashboard = await fetch(`${origin}/v1/admin/dashboard`, { headers: { Cookie: adminCookie } });
   const updated = await updatedDashboard.json() as PortalDashboard;
   assert.equal(findStat(updated.endpoints, 'GET', '/v1/priority')?.requests, 2);
-  assert.equal(findStat(updated.endpoints, 'GET', '/v1/classifications')?.requests, 1);
-  assert.equal(findStat(updated.endpoints, 'GET', '/v1/usage/me'), undefined);
+  assert.equal(findStat(updated.endpoints, 'GET', '/v1/classifications')?.requests, 2);
+  assert.equal(findStat(updated.endpoints, 'PUT', '/v1/classifications/:id')?.requests, 1);
+  assert.equal(findStat(updated.endpoints, 'GET', '/v1/usage/me')?.requests, 1);
   assert.equal(findStat(updated.endpoints, 'PATCH', '/v1/items/:id')?.requests, 2);
   assert.equal(findStat(updated.endpoints, 'DELETE', '/v1/items/:id')?.requests, 1);
-  assert.equal(findStat(updated.endpoints, 'POST', '/v1/classify')?.requests, 0);
+  assert.equal(findStat(updated.endpoints, 'POST', '/v1/classify')?.requests, 1);
   assert.equal(updated.users.find(user => user.email === testEnv.INITIAL_ADMIN_EMAIL)?.requests, 1);
-  assert.equal(findStat(updated.endpoints, 'GET', '/v1/health'), undefined);
-  assert.equal(findStat(updated.endpoints, 'GET', '/v1/auth/me'), undefined);
-  assert.equal(findStat(updated.endpoints, 'POST', '/v1/auth/login'), undefined);
-  assert.equal(findStat(updated.endpoints, 'GET', '/v1/admin/dashboard'), undefined);
+  assert.equal(findStat(updated.endpoints, 'GET', '/v1/health')?.requests, 1);
+  assert.equal(findStat(updated.endpoints, 'GET', '/v1/auth/me')?.requests, 1);
+  assert.equal(findStat(updated.endpoints, 'POST', '/v1/auth/login')?.requests, 1);
+  assert.equal(findStat(updated.endpoints, 'GET', '/v1/admin/dashboard')?.requests, 1);
+  assert.equal(findStat(updated.endpoints, 'GET', '/v1/unknown-route'), undefined);
+  assert.equal(findStat(updated.endpoints, 'OPTIONS', '/v1/classify'), undefined);
   assert.equal(findStat(updated.endpoints, 'GET', '/doc'), undefined);
   assert.equal(findStat(updated.endpoints, 'GET', '/doc/openapi.json'), undefined);
 
   // Re-opening PortalApi against the same database retains persisted counts.
+  await portal.endpointStats.flush();
   const restartedPortal = await PortalApi.open(database, undefined, testEnv);
   const restartedServer = createPublicInboxApi(inbox, restartedPortal).listen(0, '127.0.0.1');
   await new Promise<void>(resolve => restartedServer.once('listening', resolve));
@@ -103,6 +114,8 @@ test('endpoint statistics track authorized functional routes, exclude auth/healt
   const persistedResponse = await fetch(`${restartedOrigin}/v1/admin/dashboard`, { headers: { Cookie: adminCookie } });
   const persisted = await persistedResponse.json() as PortalDashboard;
   assert.equal(findStat(persisted.endpoints, 'GET', '/v1/priority')?.requests, 2);
+  assert.equal(findStat(persisted.endpoints, 'GET', '/v1/usage/me')?.requests, 1);
+  assert.equal(findStat(persisted.endpoints, 'GET', '/v1/admin/dashboard')?.requests, 2);
   assert.equal(findStat(persisted.endpoints, 'PATCH', '/v1/items/:id')?.requests, 2);
 });
 
@@ -243,7 +256,7 @@ test('usage endpoint detects 20 free calls exhausted, emits headers, and continu
   );
 });
 
-test('upgrading a database with historical GET /v1/usage/me rows removes quota checks and preserves eligible totals', async t => {
+test('upgrading preserves historical usage-check traffic and excludes those checks from the user allowance', async t => {
   const database = await createTestStore();
   t.after(() => database.pool.end());
   const inbox = await PublicPriorityInbox.open(database);
@@ -292,7 +305,7 @@ test('upgrading a database with historical GET /v1/usage/me rows removes quota c
 
   const dashboard = await (await fetch(`${origin}/v1/admin/dashboard`, { headers: { Cookie: cookie } })).json() as PortalDashboard;
   assert.equal(dashboard.users.find(user => user.email === testEnv.INITIAL_ADMIN_EMAIL)?.requests, 5);
-  assert.equal(findStat(dashboard.endpoints, 'GET', '/v1/usage/me'), undefined);
+  assert.equal(findStat(dashboard.endpoints, 'GET', '/v1/usage/me')?.requests, 16);
   assert.equal(findStat(dashboard.endpoints, 'POST', '/v1/classify')?.requests, 3);
   assert.equal(findStat(dashboard.endpoints, 'GET', '/v1/classifications')?.requests, 2);
 });

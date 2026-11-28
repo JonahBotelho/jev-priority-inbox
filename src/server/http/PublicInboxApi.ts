@@ -14,7 +14,7 @@ export function createPublicInboxApi(inbox: PublicPriorityInbox, portal?: Portal
     response.set({ 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
     next();
   });
-  // The listener starts after the migration. Frequent Render health checks need no database query.
+  // The listener starts after migration. Liveness can respond before its traffic counter is written.
   app.get('/v1/health', (_request, response) => response.json({ status: 'ok', storage: 'postgresql' }));
   app.get('/v1/priority', async (request, response) => {
     try { response.json(await inbox.snapshot(request.query.include === 'routine')); }

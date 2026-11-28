@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import express from 'express';
 import { EndpointStatsTracker } from '../src/server/application/EndpointStatsTracker.js';
 
-test('EndpointStatsTracker records normalized Express routes, per-user attribution, filters exclusions and 401/403, and merges the catalog', async t => {
+test('endpoint traffic includes free and rejected calls while user totals count eligible requests', async t => {
   const counts = new Map<string, number>();
   const userCounts = new Map<string, number>();
   const tracker = new EndpointStatsTracker({
@@ -60,7 +60,7 @@ test('EndpointStatsTracker records normalized Express routes, per-user attributi
   t.after(() => { server.closeAllConnections(); server.close(); });
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
-  // Excluded routes and unauthorized rejections must not increment counts.
+  // Free and rejected requests contribute to endpoint traffic only.
   await fetch(`${origin}/v1/health`);
   await fetch(`${origin}/doc`);
   await fetch(`${origin}/doc/openapi.json`);
@@ -90,8 +90,8 @@ test('EndpointStatsTracker records normalized Express routes, per-user attributi
     endpoints.find(item => item.method === method && item.endpoint === endpoint)?.requests;
 
   assert.equal(countOf('GET', '/v1/priority'), 2);
-  assert.equal(countOf('POST', '/v1/demo/inference'), 1);
-  assert.equal(countOf('PATCH', '/v1/items/:id'), 2);
+  assert.equal(countOf('POST', '/v1/demo/inference'), 2);
+  assert.equal(countOf('PATCH', '/v1/items/:id'), 3);
   assert.equal(countOf('DELETE', '/v1/items/:id'), 1);
   // Per-user attribution sums all authenticated functional endpoints and excludes public/rejected calls.
   assert.equal(users['user-a'], 3);
@@ -101,16 +101,17 @@ test('EndpointStatsTracker records normalized Express routes, per-user attributi
   assert.equal(countOf('GET', '/v1/classifications'), 0);
   assert.equal(countOf('POST', '/v1/inbound'), 0);
   assert.equal(countOf('POST', '/v1/demo/receipts'), 0);
-  // Excluded routes never appear.
-  assert.equal(countOf('GET', '/v1/health'), undefined);
-  assert.equal(countOf('POST', '/v1/auth/login'), undefined);
-  assert.equal(countOf('GET', '/v1/auth/me'), undefined);
-  assert.equal(countOf('GET', '/v1/usage/me'), undefined);
-  assert.equal(countOf('GET', '/v1/admin/dashboard'), undefined);
+  assert.equal(countOf('GET', '/v1/health'), 1);
+  assert.equal(countOf('POST', '/v1/auth/login'), 1);
+  assert.equal(countOf('GET', '/v1/auth/me'), 1);
+  assert.equal(countOf('GET', '/v1/usage/me'), 0);
+  assert.equal(countOf('GET', '/v1/admin/dashboard'), 0);
+  assert.equal(countOf('GET', '/v1/does-not-exist'), undefined);
+  assert.equal(countOf('HEAD', '/v1/priority'), undefined);
   assert.equal(countOf('GET', '/doc'), undefined);
   assert.equal(countOf('GET', '/doc/openapi.json'), undefined);
   // Sorted descending by requests.
-  assert.equal(endpoints[0].requests, 2);
+  assert.equal(endpoints[0].requests, 3);
   assert.equal(endpoints[endpoints.length - 1].requests, 0);
 });
 

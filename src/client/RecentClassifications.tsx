@@ -63,7 +63,11 @@ export function RecentClassifications({
     setLoading(true);
     onHistoryReadStateChange(true);
     setError('');
-    InboxApi.request<{ results: PortalHistory[] }>('/classifications', 'GET', undefined, controller.signal)
+    // React can clean up a mount immediately. Skip its metered read if the effect was canceled.
+    Promise.resolve().then(() => {
+      controller.signal.throwIfAborted();
+      return InboxApi.request<{ results: PortalHistory[] }>('/classifications', 'GET', undefined, controller.signal);
+    })
       .then(page => {
         if (controller.signal.aborted || generation !== readGenerationRef.current) return;
         setSavedRows(page.results);

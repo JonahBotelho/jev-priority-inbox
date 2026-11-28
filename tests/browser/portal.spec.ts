@@ -205,9 +205,18 @@ test('an administrator lands on Admin dashboard, sees server-side endpoint stats
   const usersRegion = page.getByRole('region', { name: text.accounts });
   await expect(endpointRegion).toBeVisible();
   await expect(usersRegion).toBeVisible();
+  await expect(endpointRegion.locator('tbody tr')).toHaveCount(15);
+  const shares = await endpointRegion.locator('.portal-share span').allTextContents();
+  const totalShare = shares.reduce((sum, share) => sum + parseFloat(share), 0);
+  expect(Math.abs(totalShare - 100)).toBeLessThan(1);
+  await expect(endpointRegion.getByRole('cell', { name: '/v1/auth/login', exact: true })).toBeVisible();
+  await expect(endpointRegion.getByRole('cell', { name: '/v1/admin/dashboard', exact: true })).toBeVisible();
   await expect(endpointRegion.getByRole('cell', { name: '/v1/demo/inference', exact: true })).toBeVisible();
   await expect(endpointRegion.getByRole('cell', { name: '/v1/priority', exact: true })).toBeVisible();
-  await expect(usersRegion.getByRole('cell', {name:'admin@example.test', exact:true})).toBeVisible();
+  await expect(usersRegion.getByRole('columnheader', { name: text.userId })).toBeVisible();
+  const adminRow = usersRegion.getByRole('row').filter({ hasText: 'admin@example.test' });
+  await expect(adminRow.locator('code')).toHaveText(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i);
+  await expect(adminRow.getByRole('cell', {name:'admin@example.test', exact:true})).toBeVisible();
   await expect(page.getByRole('table').getByRole('button')).toHaveCount(0);
 
   await page.getByRole('link', { name: text.service }).click();

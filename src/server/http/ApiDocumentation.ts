@@ -1,5 +1,6 @@
 // OpenAPI contract and the hosted Swagger UI page for the public API.
 import type { Express } from "express";
+import { portalText } from "../../locales/portal.js";
 
 const json = (example: unknown, description = "JSON response") => ({
   description,
@@ -532,8 +533,7 @@ export const openApiDocument = {
       get: {
         tags: ["Administration"],
         summary: "Read account and endpoint statistics",
-        description:
-          "Administrator session required. Includes registered accounts and tracked authenticated endpoint counts; health, auth/session routes, documentation, preflight requests, and 401/403 rejections are excluded.",
+        description: portalText.dashboardSubtitle,
         security: [{ sessionCookie: [] }],
         responses: {
           "200": json({

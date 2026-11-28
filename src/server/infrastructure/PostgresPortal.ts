@@ -206,7 +206,6 @@ export class PostgresPortal {
         GROUP BY u.id ORDER BY u.created_at DESC,u.id`),
       this.database.pool.query<EndpointStat>(`SELECT method, endpoint, requests
         FROM api_endpoint_stats
-        WHERE NOT (method='GET' AND endpoint='/v1/usage/me')
         ORDER BY requests DESC, endpoint ASC, method ASC`),
     ]);
     return { users, endpoints };

@@ -127,9 +127,9 @@ test('PUT and DELETE /v1/classifications/:id enforce ownership, validate inputs,
   assert.equal(usage.requests, 15);
   assert.equal(usage.successful, 1);
 
-  // Admin dashboard Table A & Table B record PUT and DELETE /v1/classifications/:id and exclude 401/403.
+  // Global CRUD traffic includes both denied requests per method. Denials do not spend the user's allowance.
   const dashboard = await (await call('/admin/dashboard', 'GET', undefined, adminCookie)).json() as PortalDashboard;
-  assert.equal(dashboard.endpoints.find(item => item.method === 'PUT' && item.endpoint === '/v1/classifications/:id')?.requests, 5);
-  assert.equal(dashboard.endpoints.find(item => item.method === 'DELETE' && item.endpoint === '/v1/classifications/:id')?.requests, 4);
+  assert.equal(dashboard.endpoints.find(item => item.method === 'PUT' && item.endpoint === '/v1/classifications/:id')?.requests, 7);
+  assert.equal(dashboard.endpoints.find(item => item.method === 'DELETE' && item.endpoint === '/v1/classifications/:id')?.requests, 6);
   assert.equal(dashboard.users.find(user => user.email === 'intruder@example.test')?.requests, 0);
 });
