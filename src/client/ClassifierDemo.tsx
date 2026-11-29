@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { en } from '../locales/en.js';
 import { portalText as labels } from '../locales/portal.js';
 import { maxMessageLength, maxSubjectLength } from '../shared/jev.js';
-import { demoHistoryEntry, type DemoReceipt, type PortalHistory } from '../shared/portal.js';
+import { demoHistoryEntry, type ClassificationReceipt, type DemoReceipt, type PortalHistory } from '../shared/portal.js';
 import { historyFreshnessMs, observeDemoHistory } from './DemoHistoryRefresh.js';
 import { DemoReceipts } from './DemoReceipts.js';
 import { InboxApi } from './InboxApi.js';
@@ -35,6 +35,8 @@ export function ClassifierDemo({
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [saveError, setSaveError] = useState(false);
+  const [pendingSave, setPendingSave] = useState(receipts.size > 0);
+  const [receiptToSave, setReceiptToSave] = useState<ClassificationReceipt>();
 
   const refreshHistory = useCallback(() => {
     lastApiUse.current = Date.now();
@@ -43,7 +45,9 @@ export function ClassifierDemo({
   }, []);
 
   const sync = useCallback(async () => {
+    setPendingSave(receipts.size > 0);
     const { ok, confirmedIds } = await receipts.sync();
+    setPendingSave(!ok);
     setSaveError(!ok);
     const newlyConfirmed = confirmedIds.filter(id => !confirmedAtSeq.current.has(id));
     if (!newlyConfirmed.length) return;
@@ -105,13 +109,14 @@ export function ClassifierDemo({
 
   // Commit the decision and history row before touching browser storage or acknowledging the receipt.
   useEffect(() => {
-    if (!result) return;
-    receipts.add(result.receipt);
+    if (!receiptToSave) return;
+    receipts.add(receiptToSave);
     void sync();
-  }, [receipts, result, sync]);
+  }, [receipts, receiptToSave, sync]);
 
   const ensureSynced = useCallback(async (id: string) => {
     if (receipts.has(id)) await sync();
+    if (receipts.has(id)) throw new Error(labels.demoSaveError);
   }, [receipts, sync]);
 
   const handleUpdate = useCallback((updated: PortalHistory) => {
@@ -144,8 +149,11 @@ export function ClassifierDemo({
       onInvalidateHistoryCache?.();
       setResult({ ...entry, receipt, totalMs: Math.round(performance.now() - started) });
       setHistory(rows => mergeClassificationHistory(rows, [entry]));
+      setReceiptToSave(receipt);
     } catch (cause) {
       setError(describeError(cause));
+      const receipt = (cause as { receipt?: ClassificationReceipt })?.receipt;
+      if (receipt?.inference?.userId === userId) setReceiptToSave(receipt);
     } finally {
       setBusy(false);
     }
@@ -173,6 +181,7 @@ export function ClassifierDemo({
       retry={refreshHistory} ensureSynced={ensureSynced} onUpdate={handleUpdate} onDelete={handleDelete}
       getHistorySeq={getHistorySeq} onHistoryLoaded={handleHistoryLoaded}
       onHistoryReadStateChange={handleHistoryReadStateChange} onMutated={refreshHistory} />
+    {pendingSave && !saveError && <p className="portal-muted">{labels.demoSaving}</p>}
     {saveError && <p className="portal-error" role="alert">{labels.demoSaveError}{' '}
       <button className="portal-secondary" onClick={() => void sync()}>{labels.retrySave}</button>
     </p>}

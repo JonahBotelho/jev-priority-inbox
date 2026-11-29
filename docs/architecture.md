@@ -19,12 +19,13 @@ flowchart LR
   Auth -->|accounts and revocable sessions| DB
   Auth -->|signed-in classification| Fn
   Browser -->|typed demo email| Relay[Authenticated demo relay on Render]
+  Relay -->|verify session| DB
   Relay -->|native API key| TypeSafe[TypeSafe System One]
   TypeSafe -->|Jev probabilities| Relay
   Relay -->|signed result| Browser
   Browser -->|apply priority policy and show result| Browser
   Browser -->|acknowledge signed receipt| Relay
-  Relay -->|one usage and history row per result ID| DB
+  Relay -->|retry receipt and usage after response| DB
   Auth -->|personal usage and results| DB
   Auth -->|administrator-only directory| DB
   API -->|read current mailbox| DB
@@ -41,4 +42,6 @@ The browser reads one public inbox. The Render API keeps the Neon connection str
 
 The account portal uses the same Render API process and Neon database. Its tables hold scrypt password hashes, user roles, sessions and per-user classification receipts. Public inbox reads and Resend deliveries are separate from personal API usage. The static client, Render API, Neon and Netlify inference function are independently hosted.
 
-The browser demo sends its draft to the TypeSafe relay after the user submits the form. The relay returns validated Jev probabilities before writing usage. The browser applies the inbox policy, renders the result and posts the signed receipt. Both the relay and the browser can persist the same receipt so closing a tab or losing an acknowledgement does not double-count the attempt. The receipt binds the provider result to its account and excludes the email text.
+The relay verifies the session, calls TypeSafe and returns a signed result immediately. The browser renders the decision, retains the receipt in local storage and acknowledges it in the background. Both server and browser retry failed persistence. PostgreSQL inserts the result ID and increments personal usage in one transaction. A duplicate receipt preserves the original history and count. Acknowledgements are free, and their response headers refresh the displayed usage.
+
+The server retry queue is held in memory. After a restart, the browser's saved receipt restores an unconfirmed result when the account reconnects. Clearing browser storage before acknowledgement removes that recovery copy. Receipts contain result metadata and an account ID, and omit the submitted email text.

@@ -1,5 +1,5 @@
 // Keep only signed result metadata until the API confirms it. Each tab can retry independently.
-import { demoHistoryEntry, type DemoReceipt } from '../shared/portal.js';
+import { demoHistoryEntry, type ClassificationReceipt } from '../shared/portal.js';
 import { InboxApi } from './InboxApi.js';
 
 export interface ReceiptSyncResult {
@@ -9,7 +9,7 @@ export interface ReceiptSyncResult {
 
 export class DemoReceipts {
   private readonly prefix: string;
-  private readonly pending = new Map<string, DemoReceipt>();
+  private readonly pending = new Map<string, ClassificationReceipt>();
   private syncing?: Promise<ReceiptSyncResult>;
 
   constructor(userId: string) {
@@ -18,9 +18,13 @@ export class DemoReceipts {
       for (const key of Object.keys(localStorage)) {
         if (!key.startsWith(this.prefix)) continue;
         try {
-          const receipt: DemoReceipt = JSON.parse(localStorage.getItem(key) ?? 'null');
-          const { id, model, createdAt } = demoHistoryEntry(receipt.inference);
-          if (receipt.inference.userId === userId && key === this.prefix + id && typeof model === 'string'
+          const receipt: ClassificationReceipt = JSON.parse(localStorage.getItem(key) ?? 'null');
+          const { id, createdAt } = receipt.inference;
+          if ('probabilities' in receipt.inference) {
+            if (typeof receipt.inference.model !== 'string') continue;
+            demoHistoryEntry(receipt.inference);
+          } else if (![400, 502, 503].includes(receipt.inference.status ?? 0)) continue;
+          if (receipt.inference.userId === userId && key === this.prefix + id
             && Number.isFinite(Date.parse(createdAt)) && typeof receipt.signature === 'string') this.pending.set(id, receipt);
         } catch { /* Skip incomplete local records. Saved history still comes from the API. */ }
       }
@@ -28,10 +32,13 @@ export class DemoReceipts {
   }
 
   get history() {
-    return Array.from(this.pending.values(), receipt => demoHistoryEntry(receipt.inference));
+    return Array.from(this.pending.values()).flatMap(receipt =>
+      'probabilities' in receipt.inference ? [demoHistoryEntry(receipt.inference)] : []);
   }
 
-  add(receipt: DemoReceipt): void {
+  get size(): number { return this.pending.size; }
+
+  add(receipt: ClassificationReceipt): void {
     const { id } = receipt.inference;
     this.pending.set(id, receipt);
     try { localStorage.setItem(this.prefix + id, JSON.stringify(receipt)); }

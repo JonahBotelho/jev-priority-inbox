@@ -1,10 +1,18 @@
-// Standalone unit tests for 20 free API calls quota, committed headers, concurrency, failure handling, and scoped flush.
+// Quota boundaries and admission failures exercised through the real HTTP routes and PostgreSQL.
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { createHmac, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
+import { test, type TestContext } from 'node:test';
 import express from 'express';
-import { buildUsageQuota, freeApiCallLimit } from '../src/shared/portal.js';
-import { EndpointStatsTracker } from '../src/server/application/EndpointStatsTracker.js';
+import { en } from '../src/locales/en.js';
+import { buildUsageQuota, freeApiCallLimit, type DemoReceipt, type PortalUser } from '../src/shared/portal.js';
+import { jevModel } from '../src/shared/jev.js';
+import { TypeSafeJev } from '../src/server/adapters/TypeSafeJev.js';
+import { PortalApi } from '../src/server/application/PortalApi.js';
+import { PublicPriorityInbox } from '../src/server/application/PublicPriorityInbox.js';
+import { createPublicInboxApi } from '../src/server/http/PublicInboxApi.js';
+import { createTestStore } from './postgres-fixture.js';
 
 test('buildUsageQuota computes remaining free calls and threshold boundaries cleanly', () => {
   assert.equal(freeApiCallLimit, 20);
@@ -15,159 +23,230 @@ test('buildUsageQuota computes remaining free calls and threshold boundaries cle
   assert.deepEqual(buildUsageQuota(-5), { requests: 0, freeLimit: 20, remainingFreeCalls: 20, limitExceeded: false });
 });
 
-test('EndpointStatsTracker emits committed X-API-* headers, handles concurrent 18->20 calls and failed writes, and excludes usage/403', async t => {
-  t.mock.method(console, 'error', () => {});
-  let userCalls = 18;
-  let shouldFailWrite = false;
-  let lockChain = Promise.resolve();
-  const tracker = new EndpointStatsTracker({
-    async recordEndpointHit(_method: string, _endpoint: string, userId?: string) {
-      if (!userId) return undefined;
-      if (shouldFailWrite) throw Object.assign(new Error('DB write failed'), { code: '57P01' });
-      // Simulate PostgreSQL per-user advisory lock serializing concurrent counter commits.
-      let committed = 0;
-      const run = lockChain.then(async () => {
-        await new Promise(resolve => setTimeout(resolve, 15));
-        userCalls += 1;
-        committed = userCalls;
-      });
-      lockChain = run;
-      await run;
-      return committed;
-    },
-  });
-
-  const app = express();
-  const portal = express.Router();
-  portal.use(tracker.track('/v1'));
-  portal.use((req, res, next) => {
-    if (req.get('x-user')) {
-      res.locals.user = { id: req.get('x-user') };
-      res.locals.apiRequests = userCalls;
-    }
-    next();
-  });
-  portal.get('/auth/me', (_req, res) => res.json({ id: 'u1' }));
-  portal.get('/usage/me', async (_req, res) => {
-    await tracker.flushUser('u1');
-    res.locals.apiRequests = userCalls;
-    res.json(buildUsageQuota(userCalls));
-  });
-  portal.post('/classify', (_req, res) => res.json({ tier: 'Urgent' }));
-  portal.delete('/classifications/:id', (req, res) => {
-    if (req.get('x-forbid')) { res.sendStatus(403); return; }
-    res.sendStatus(204);
-  });
-  app.use('/v1', portal);
-
+async function openFixture(t: TestContext, env: NodeJS.ProcessEnv = {}, legacy = false) {
+  const database = await createTestStore();
+  const probabilities = { Emergency: 0.05, Urgent: 0.85, Routine: 0.1 };
+  const classify = t.mock.fn(async () => probabilities);
+  const providerResult = { model: jevModel, probabilities, inputTokens: 10, outputTokens: 1 };
+  const infer = t.mock.method(TypeSafeJev.prototype, 'infer', async () => providerResult);
+  const portal = await PortalApi.open(database, { classify }, { PUBLIC_URL: 'http://127.0.0.1', TYPESAFE_API_KEY: 'test-only',
+    APP_JWT_SECRET: 'async-usage-test-secret'.repeat(2), ...env });
+  const app = legacy ? express().use('/v1', portal.router, portal.legacyManagement)
+    : createPublicInboxApi(await PublicPriorityInbox.open(database), portal);
   const server = app.listen(0, '127.0.0.1');
-  await new Promise<void>(resolve => server.once('listening', resolve));
-  t.after(() => { server.closeAllConnections(); server.close(); });
-  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const headers = { 'x-user': 'u1' };
+  await once(server, 'listening');
+  t.after(async () => {
+    await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
+    await portal.close();
+    await portal.endpointStats.flush();
+    await database.pool.end();
+  });
 
-  // Excluded routes and 403 rejections report current count without incrementing.
-  const me = await fetch(`${origin}/v1/auth/me`, { headers });
-  assert.equal(me.headers.get('x-api-usage-count'), '18');
-  assert.equal(me.headers.get('x-api-limit-exceeded'), 'false');
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+  const request = (method: string, path: string, cookie = '', body?: unknown) => fetch(base + path, {
+    method, headers: { Cookie: cookie, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+    body: JSON.stringify(body), signal: AbortSignal.timeout(5000),
+  });
+  async function register(email: string) {
+    const res = await request('POST', '/auth/register', '', { email, password: 'quota-test-password' });
+    assert.equal(res.status, 201);
+    const { id } = await res.json() as PortalUser;
+    return { id, cookie: res.headers.get('set-cookie')!.split(';')[0] };
+  }
+  return { app, database, request, register, classify, infer, providerResult, portal };
+}
 
-  const forbidden = await fetch(`${origin}/v1/classifications/id-1`, { method: 'DELETE', headers: { ...headers, 'x-forbid': '1' } });
-  assert.equal(forbidden.status, 403);
-  assert.equal(forbidden.headers.get('x-api-usage-count'), '18');
-
-  // Failed write keeps displayed count unchanged at 18 while preserving service.
-  shouldFailWrite = true;
-  const failedWriteRes = await fetch(`${origin}/v1/classify`, { method: 'POST', headers });
-  assert.equal(failedWriteRes.status, 200);
-  assert.equal(failedWriteRes.headers.get('x-api-usage-count'), '18');
-  assert.equal(failedWriteRes.headers.get('x-api-limit-exceeded'), 'false');
-  shouldFailWrite = false;
-
-  // Two concurrent calls starting at 18 commit sequentially as 19 and 20, triggering the warning at 20.
-  const [first, second] = await Promise.all([
-    fetch(`${origin}/v1/classify`, { method: 'POST', headers }),
-    fetch(`${origin}/v1/classifications/id-1`, { method: 'DELETE', headers }),
-  ]);
-  assert.deepEqual([first.status, second.status].sort(), [200, 204]);
-  const counts = [first.headers.get('x-api-usage-count'), second.headers.get('x-api-usage-count')].sort();
-  const exceeded = [first.headers.get('x-api-limit-exceeded'), second.headers.get('x-api-limit-exceeded')].sort();
-  assert.deepEqual(counts, ['19', '20']);
-  assert.deepEqual(exceeded, ['false', 'true']);
-
-  // Service continues past 20 calls and GET /v1/usage/me does not self-increment.
-  const call21 = await fetch(`${origin}/v1/classify`, { method: 'POST', headers });
-  assert.equal(call21.status, 200);
-  assert.equal(call21.headers.get('x-api-usage-count'), '21');
-  assert.equal(call21.headers.get('x-api-limit-exceeded'), 'true');
-  const usageAfter = await fetch(`${origin}/v1/usage/me`, { headers });
-  assert.equal(usageAfter.headers.get('x-api-usage-count'), '21');
-  assert.equal((await usageAfter.json()).requests, 21);
+test('both Jev endpoints return their result while usage writes are blocked, then cross the free limit', async t => {
+  const { database, request, register, portal, infer, classify } = await openFixture(t);
+  const member = await register('latency@example.test');
+  await portal.endpointStats.flush();
+  await database.pool.query(`INSERT INTO api_user_endpoint_stats (user_id,method,endpoint,requests)
+    VALUES ($1,'GET','/v1/classifications',18)`, [member.id]);
+  const blocker = await database.pool.connect();
+  const message = { subject: 'Demo', text: 'Please review.' };
+  try {
+    await blocker.query('BEGIN');
+    await blocker.query('SELECT pg_advisory_xact_lock(734182005, hashtext($1))', [member.id]);
+    for (const path of ['/demo/inference', '/classify']) {
+      const response = await request('POST', path, member.cookie, message);
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get('x-api-usage-count'), null);
+      const result = await response.json();
+      assert.ok(result.inference?.probabilities || result.tier);
+    }
+    assert.equal((await database.pool.query('SELECT count(*)::int AS count FROM api_usage')).rows[0].count, 0);
+    assert.equal(infer.mock.callCount(), 1);
+    assert.equal(classify.mock.callCount(), 1);
+  } finally {
+    await blocker.query('ROLLBACK');
+    blocker.release();
+  }
+  await t.waitFor(async () => {
+    const usage = await (await request('GET', '/usage/me', member.cookie)).json();
+    assert.equal(usage.requests, 20);
+    assert.ok(usage.warning);
+  }, { timeout: 5000 });
+  assert.equal((await request('POST', '/demo/inference', member.cookie, message)).status, 200);
+  await t.waitFor(async () => {
+    assert.equal((await (await request('GET', '/usage/me', member.cookie)).json()).requests, 21);
+  }, { timeout: 5000 });
 });
 
-test('flushUser completes without waiting for unrelated public or other-account writes', async t => {
-  let releasePublic!: () => void;
-  let releaseOther!: () => void;
-  const publicHeld = new Promise<void>(resolve => { releasePublic = resolve; });
-  const otherHeld = new Promise<void>(resolve => { releaseOther = resolve; });
-  let publicStarted = false;
-  let otherStarted = false;
+test('server retries failed writes without a browser and duplicate signed acknowledgements count once', async t => {
+  const { database, request, register, portal, infer } = await openFixture(t);
+  const member = await register('retry@example.test');
+  const other = await register('other@example.test');
+  const errors = t.mock.method(console, 'error', () => {});
+  await database.pool.query('ALTER TABLE api_user_endpoint_stats ADD CONSTRAINT test_outage CHECK (false) NOT VALID');
+  const message = { subject: 'Demo', text: 'Please confirm by noon.' };
+  const response = await request('POST', '/demo/inference', member.cookie, message);
+  assert.equal(response.status, 200);
+  const receipt = await response.json() as DemoReceipt;
+  infer.mock.mockImplementationOnce(async () => { throw new Error('provider unavailable'); });
+  const failed = await request('POST', '/demo/inference', member.cookie, message);
+  assert.equal(failed.status, 502);
+  const failureReceipt = (await failed.json()).receipt;
+  await t.waitFor(() => assert.ok(errors.mock.callCount() > 0));
+  assert.equal((await request('POST', '/demo/receipts', member.cookie, receipt)).status, 503);
+  assert.equal((await database.pool.query('SELECT count(*)::int AS count FROM api_usage')).rows[0].count, 0);
 
-  const tracker = new EndpointStatsTracker({
-    async recordEndpointHit(_method: string, endpoint: string, userId?: string) {
-      if (!userId && endpoint === '/v1/priority') {
-        publicStarted = true;
-        await publicHeld;
-        return undefined;
-      }
-      if (userId === 'other-user') {
-        otherStarted = true;
-        await otherHeld;
-        return 1;
-      }
-      return 3;
-    },
+  await database.pool.query('ALTER TABLE api_user_endpoint_stats DROP CONSTRAINT test_outage');
+  await t.waitFor(async () => {
+    const usage = await (await request('GET', '/usage/me', member.cookie)).json();
+    assert.equal(usage.requests, 2);
+    assert.equal(usage.successful, 1);
+  }, { timeout: 6000 });
+  const replays = await Promise.all(Array.from({ length: 8 }, (_, index) =>
+    request('POST', '/demo/receipts', member.cookie, index % 2 ? receipt : failureReceipt)));
+  assert.ok(replays.every(res => res.status === 204 && res.headers.get('x-api-usage-count') === '2'));
+  assert.equal((await request('POST', '/demo/receipts', other.cookie, receipt)).status, 400);
+  const changed = { ...receipt, inference: { ...receipt.inference, usageVersion: undefined } };
+  assert.equal((await request('POST', '/demo/receipts', member.cookie, changed)).status, 400);
+  assert.equal((await (await request('GET', '/usage/me', member.cookie)).json()).requests, 2);
+  assert.equal(infer.mock.callCount(), 2);
+  await portal.endpointStats.flush();
+});
+
+test('a commit-time failure rolls back the receipt and count while preserving the displayed Jev result', async t => {
+  const { database, request, register, infer } = await openFixture(t);
+  const member = await register('commit-failure@example.test');
+  t.mock.method(console, 'error', () => {});
+  await database.pool.query(`
+    CREATE TABLE test_allowed_usage (requests integer PRIMARY KEY);
+    ALTER TABLE api_user_endpoint_stats ADD FOREIGN KEY (requests)
+      REFERENCES test_allowed_usage(requests) DEFERRABLE INITIALLY DEFERRED;
+  `);
+  const response = await request('POST', '/demo/inference', member.cookie, { subject: 'Demo', text: 'Review.' });
+  assert.equal(response.status, 200);
+  const receipt = await response.json();
+  assert.equal((await request('POST', '/demo/receipts', member.cookie, receipt)).status, 503);
+  assert.equal((await database.pool.query('SELECT count(*)::int AS count FROM api_usage')).rows[0].count, 0);
+  assert.equal((await (await request('GET', '/usage/me', member.cookie)).json()).requests, 0);
+
+  await database.pool.query('INSERT INTO test_allowed_usage VALUES (1)');
+  await t.waitFor(async () => {
+    assert.equal((await (await request('GET', '/usage/me', member.cookie)).json()).requests, 1);
+  }, { timeout: 6000 });
+  assert.equal((await request('POST', '/demo/receipts', member.cookie, receipt)).headers.get('x-api-usage-count'), '1');
+  assert.equal(infer.mock.callCount(), 1);
+});
+
+test('a signed browser receipt recovers a failed write after server restart and accepts historical receipts', async t => {
+  const { database, request, register, portal, infer } = await openFixture(t);
+  const member = await register('restart@example.test');
+  t.mock.method(console, 'error', () => {});
+  await database.pool.query('ALTER TABLE api_user_endpoint_stats ADD CONSTRAINT test_outage CHECK (false) NOT VALID');
+  const receipt = await (await request('POST', '/demo/inference', member.cookie, { subject: 'Demo', text: 'Review.' })).json() as DemoReceipt;
+  assert.equal((await request('POST', '/demo/receipts', member.cookie, receipt)).status, 503);
+  await portal.close();
+
+  const restarted = await PortalApi.open(database, undefined, { PUBLIC_URL: 'http://127.0.0.1', APP_JWT_SECRET: 'async-usage-test-secret'.repeat(2) });
+  const server = createPublicInboxApi(await PublicPriorityInbox.open(database), restarted).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => {
+    await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
+    await restarted.close();
+    await restarted.endpointStats.flush();
   });
-
-  const app = express();
-  app.use(tracker.track());
-  app.get('/v1/priority', (_req, res) => res.json({ cards: [] }));
-  const portal = express.Router();
-  portal.use(tracker.track('/v1'));
-  portal.use((req, res, next) => {
-    const uid = req.get('x-user');
-    if (uid) {
-      res.locals.user = { id: uid };
-      res.locals.apiRequests = 3;
-    }
-    next();
+  const acknowledge = (body: unknown) => fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/demo/receipts`, {
+    method: 'POST', headers: { Cookie: member.cookie, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
-  portal.post('/classify', (_req, res) => res.json({ tier: 'Urgent' }));
-  portal.get('/usage/me', async (_req, res) => {
-    await tracker.flushUser(res.locals.user.id);
-    res.json(buildUsageQuota(3));
-  });
-  app.use('/v1', portal);
+  await database.pool.query('ALTER TABLE api_user_endpoint_stats DROP CONSTRAINT test_outage');
+  assert.equal((await acknowledge(receipt)).headers.get('x-api-usage-count'), '1');
+  assert.equal((await acknowledge(receipt)).headers.get('x-api-usage-count'), '1');
 
-  const server = app.listen(0, '127.0.0.1');
-  await new Promise<void>(resolve => server.once('listening', resolve));
-  t.after(() => { releasePublic(); releaseOther(); server.closeAllConnections(); server.close(); });
-  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const { usageVersion, endpoint, status, ...historical } = receipt.inference;
+  historical.id = randomUUID();
+  const signature = createHmac('sha256', 'async-usage-test-secret'.repeat(2))
+    .update('jev-demo-receipt-v1\0').update(JSON.stringify(historical)).digest('base64url');
+  assert.equal((await acknowledge({ inference: historical, signature })).headers.get('x-api-usage-count'), '1');
+  assert.equal(infer.mock.callCount(), 1);
+});
 
-  // Trigger an unrelated public write and another user's write, both held open.
-  assert.equal((await fetch(`${origin}/v1/priority`)).status, 200);
-  const otherRequest = fetch(`${origin}/v1/classify`, { method: 'POST', headers: { 'x-user': 'other-user' } });
-  while (!publicStarted || !otherStarted) await new Promise(resolve => setTimeout(resolve, 10));
+test('a classification update that rolls back also rolls back its usage increment', async t => {
+  const { database, request, register } = await openFixture(t);
+  const member = await register('rollback@example.test');
+  const id = randomUUID();
+  await database.pool.query("INSERT INTO api_usage (id,user_id,endpoint,tier) VALUES ($1,$2,'/v1/classify','Routine')", [id, member.id]);
+  await database.pool.query("ALTER TABLE api_usage ADD CONSTRAINT test_change_failure CHECK (tier <> 'Emergency') NOT VALID");
+  const update = () => request('PUT', '/classifications/' + id, member.cookie, { tier: 'Emergency' });
+  assert.equal((await update()).status, 503);
+  assert.equal((await (await request('GET', '/usage/me', member.cookie)).json()).requests, 0);
+  assert.equal((await database.pool.query('SELECT tier FROM api_usage WHERE id=$1', [id])).rows[0].tier, 'Routine');
+  await database.pool.query('ALTER TABLE api_usage DROP CONSTRAINT test_change_failure');
+  const saved = await update();
+  assert.equal(saved.status, 200);
+  assert.equal((await saved.json()).tier, 'Emergency');
+  assert.equal(saved.headers.get('x-api-usage-count'), '1');
+});
 
-  // Caller's quota read must finish promptly without waiting for either unrelated write.
-  const quotaRes = await fetch(`${origin}/v1/usage/me`, {
-    headers: { 'x-user': 'caller-user' },
-    signal: AbortSignal.timeout(1000),
-  });
-  assert.equal(quotaRes.status, 200);
-  assert.equal((await quotaRes.json()).requests, 3);
+test('a quota lookup does not wait for global traffic writes or another account’s usage transaction', async t => {
+  const { database, request, register } = await openFixture(t);
+  const reader = await register('reader@example.test');
+  const busy = await register('busy@example.test');
+  const blocker = await database.pool.connect();
+  let busyRead: Promise<Response> | undefined;
+  try {
+    await blocker.query('BEGIN');
+    await blocker.query('LOCK TABLE api_endpoint_stats IN ACCESS EXCLUSIVE MODE');
+    await blocker.query('SELECT pg_advisory_xact_lock(734182005, hashtext($1))', [busy.id]);
+    busyRead = request('GET', '/classifications', busy.cookie);
+    assert.equal((await request('GET', '/priority')).status, 200);
+    await t.waitFor(async () => {
+      const { rows } = await database.pool.query(
+        `SELECT 1 FROM pg_locks WHERE locktype='advisory' AND classid=734182005
+         AND objid=hashtext($1)::oid AND NOT granted`, [busy.id],
+      );
+      assert.equal(rows.length, 1);
+    });
+    const own = await request('GET', '/usage/me', reader.cookie);
+    assert.equal(own.status, 200);
+    assert.equal((await own.json()).requests, 0);
+  } finally {
+    await blocker.query('ROLLBACK');
+    blocker.release();
+  }
+  assert.equal((await busyRead).headers.get('x-api-usage-count'), '1');
+});
 
-  releasePublic();
-  releaseOther();
-  assert.equal((await otherRequest).status, 200);
-  await tracker.flush();
+test('archived account management commits role changes together with the administrator’s usage', async t => {
+  const credentials = { email: 'quota-admin@example.test', password: 'local-admin-password' };
+  const { database, request, register } = await openFixture(t, {
+    INITIAL_ADMIN_EMAIL: credentials.email, INITIAL_ADMIN_PASSWORD: credentials.password,
+  }, true);
+  const member = await register('managed@example.test');
+  const login = await request('POST', '/auth/login', '', credentials);
+  assert.equal(login.status, 200);
+  const adminCookie = login.headers.get('set-cookie')!.split(';')[0];
+  const promote = (cookie: string) => request('PATCH', '/admin/users/' + member.id, cookie, { role: 'admin' });
+  await database.pool.query('ALTER TABLE api_user_endpoint_stats ADD CONSTRAINT test_counter_outage CHECK (false) NOT VALID');
+  assert.equal((await promote(member.cookie)).status, 403);
+  assert.equal((await promote(adminCookie)).status, 503);
+  const account = await request('GET', '/auth/me', member.cookie);
+  assert.equal((await account.json()).role, 'user');
+  assert.equal((await (await request('GET', '/usage/me', adminCookie)).json()).requests, 0);
+  await database.pool.query('ALTER TABLE api_user_endpoint_stats DROP CONSTRAINT test_counter_outage');
+  const result = await promote(adminCookie);
+  assert.equal(result.status, 204);
+  assert.equal(result.headers.get('x-api-usage-count'), '1');
 });

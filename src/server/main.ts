@@ -20,7 +20,7 @@ const reviewing = inbox.run(controller.signal).catch(() => console.error(en.unav
 
 function shutdown() {
   controller.abort();
-  server.close(() => { void Promise.all([reviewing, portal.endpointStats.flush()]).then(() => database.pool.end()); });
+  server.close(() => { void Promise.all([reviewing, portal.endpointStats.flush(), portal.close()]).then(() => database.pool.end()); });
   server.closeAllConnections();
 }
 

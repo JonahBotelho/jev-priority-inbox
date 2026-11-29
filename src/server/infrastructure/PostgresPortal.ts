@@ -1,14 +1,18 @@
 // Portal accounts, revocable sessions and per-user classification receipts in the existing Neon database.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import type { PoolClient } from 'pg';
 import { buildUsageQuota, demoHistoryEntry, type ClassificationUpdate, type DemoAttempt, type DemoInference, type EndpointStat, type PortalDashboard, type PortalHistory,
   type PortalRole, type PortalUsage, type PortalUser } from '../../shared/portal.js';
 import { portalText } from '../../locales/portal.js';
-import type { Tier } from '../../shared/types.js';
 import type { PostgresInbox } from './PostgresInbox.js';
 
 export interface PortalSession { id: string; expiresAt: Date }
 export interface AuthenticatedSession { user: PortalUser; apiRequests: number }
+export type ClassificationChange = ({ method: 'PUT' } & ClassificationUpdate) | { method: 'DELETE' };
+type ClassificationResult = { status: 403 } | { status: 404 | 204; requests: number }
+  | { status: 200; requests: number; record: PortalHistory };
+type ManagementResult = { status: 403 } | { status: 204 | 404 | 409; requests: number };
 interface StoredUser extends PortalUser { password_hash: string }
 interface StoredUsageRow {
   requests: number;
@@ -59,14 +63,19 @@ export class PostgresPortal {
       INSERT INTO app_sessions (id,user_id,expires_at) VALUES ($1,$2,$3)`, [session.id, userId, session.expiresAt]);
   }
 
-  async sessionUser(sessionId: string, userId: string): Promise<AuthenticatedSession | undefined> {
+  async authenticateSession(
+    sessionId: string, userId: string, countedOperation?: Pick<EndpointStat, 'method' | 'endpoint'>,
+  ): Promise<AuthenticatedSession | undefined> {
+    // Only a matching live session can charge the account. The query resolves after its implicit commit.
     const { rows } = await this.database.pool.query<PortalUser & { apiRequests: number }>(
       `SELECT u.id,u.email,u.role,
-         COALESCE((SELECT SUM(requests)::int FROM api_user_endpoint_stats
-           WHERE user_id=u.id AND NOT (method='GET' AND endpoint='/v1/usage/me')), 0) AS "apiRequests"
+         CASE WHEN $3::text IS NULL THEN
+           COALESCE((SELECT SUM(requests)::int FROM api_user_endpoint_stats
+             WHERE user_id=u.id AND NOT (method='GET' AND endpoint='/v1/usage/me')), 0)
+         ELSE portal_record_user_request(u.id, $3, $4) END AS "apiRequests"
        FROM app_sessions s
        JOIN app_users u ON u.id=s.user_id WHERE s.id=$1 AND u.id=$2 AND s.expires_at > now()`,
-      [sessionId, userId],
+      [sessionId, userId, countedOperation?.method ?? null, countedOperation?.endpoint ?? null],
     );
     if (!rows[0]) return undefined;
     const { apiRequests, ...user } = rows[0];
@@ -77,29 +86,31 @@ export class PostgresPortal {
     await this.database.pool.query('DELETE FROM app_sessions WHERE id=$1 AND user_id=$2', [sessionId, userId]);
   }
 
-  async startRequest(userId: string): Promise<string> {
-    const id = randomUUID();
-    await this.database.pool.query("INSERT INTO api_usage (id,user_id,endpoint) VALUES ($1,$2,'/v1/classify')", [id, userId]);
-    return id;
-  }
-
-  async finishRequest(id: string, status: number, duration: number, decision?: { tier: Tier; score: number; model: string }): Promise<void> {
-    await this.database.pool.query(`UPDATE api_usage SET status=$2,duration_ms=$3,tier=$4,score=$5,model=$6
-      WHERE id=$1 AND status IS NULL`, [id, status, duration, decision?.tier, decision?.score, decision?.model]);
-  }
-
-  async recordDemo(attempt: DemoAttempt | DemoInference, status: number): Promise<void> {
+  async recordDemo(attempt: DemoAttempt | DemoInference, status: number): Promise<number> {
     const { id, userId, createdAt, durationMs } = attempt;
     const inference = 'probabilities' in attempt ? attempt : undefined;
     const decision = inference && demoHistoryEntry(inference);
-    // The relay and browser can deliver the same receipt, including after a reload or lost acknowledgement.
-    await this.database.pool.query(`INSERT INTO api_usage (id,user_id,endpoint,created_at,duration_ms,status,tier,score,model,input_tokens,output_tokens)
-      VALUES ($1,$2,'/v1/demo/inference',$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (id) DO NOTHING`,
-    [id, userId, createdAt, durationMs, status, decision?.tier, decision?.score, decision?.model, inference?.inputTokens, inference?.outputTokens]);
+    const endpoint = attempt.endpoint ?? '/v1/demo/inference';
+    return this.withUserUsage(userId, async client => {
+      const inserted = await client.query(`INSERT INTO api_usage
+        (id,user_id,endpoint,created_at,duration_ms,status,tier,score,model,input_tokens,output_tokens)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT (id) DO NOTHING RETURNING id`,
+      [id, userId, endpoint, createdAt, durationMs, status, decision?.tier, decision?.score, decision?.model,
+        inference?.inputTokens, inference?.outputTokens]);
+      // Historical receipts were counted by their original request. New receipts count once with their history row.
+      if (inserted.rowCount && attempt.usageVersion === 2) {
+        return this.incrementUserRequests(client, userId, 'POST', endpoint);
+      }
+      const { rows: [total] } = await client.query<{ requests: number }>(
+        `SELECT COALESCE(SUM(requests), 0)::int AS requests FROM api_user_endpoint_stats
+         WHERE user_id=$1 AND NOT (method='GET' AND endpoint='/v1/usage/me')`, [userId],
+      );
+      return total.requests;
+    });
   }
 
   async usage(userId: string): Promise<PortalUsage> {
-    const { rows } = await this.database.pool.query<StoredUsageRow>(
+    const { rows } = await this.withUserUsage(userId, client => client.query<StoredUsageRow>(
       `SELECT
          COALESCE((SELECT SUM(requests)::int FROM api_user_endpoint_stats
            WHERE user_id=$1 AND NOT (method='GET' AND endpoint='/v1/usage/me')), 0) AS requests,
@@ -113,7 +124,7 @@ export class PostgresPortal {
             FROM netlify_credit_checks ORDER BY checked_at DESC LIMIT 1) AS "netlifyCreditBalance"
        FROM api_usage WHERE user_id=$1`,
       [userId],
-    );
+    ));
     const row = rows[0];
     const quota = buildUsageQuota(row.requests);
     return {
@@ -131,71 +142,55 @@ export class PostgresPortal {
     return rows;
   }
 
-  async updateClassification(
-    userId: string,
-    id: string,
-    update: ClassificationUpdate,
-  ): Promise<{ status: 200; record: PortalHistory } | { status: 403 | 404 }> {
-    return this.database.transaction(async client => {
+  async changeClassification(userId: string, id: string, change: ClassificationChange): Promise<ClassificationResult> {
+    return this.withUserUsage(userId, async client => {
       const { rows: [existing] } = await client.query<{ user_id: string }>(
         'SELECT user_id FROM api_usage WHERE id=$1 AND tier IS NOT NULL AND deleted_at IS NULL FOR UPDATE',
         [id],
       );
-      if (!existing) return { status: 404 };
-      if (existing.user_id !== userId) return { status: 403 };
+      if (existing && existing.user_id !== userId) return { status: 403 };
+      const requests = await this.incrementUserRequests(client, userId, change.method, '/v1/classifications/:id');
+      if (!existing) return { status: 404, requests };
+      if (change.method === 'DELETE') {
+        await client.query('UPDATE api_usage SET deleted_at=now() WHERE id=$1 AND user_id=$2', [id, userId]);
+        return { status: 204, requests };
+      }
       const { rows: [record] } = await client.query<PortalHistory>(
         `UPDATE api_usage SET tier=$3
          WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL
          RETURNING id,tier,score,model,created_at AS "createdAt"`,
-        [id, userId, update.tier],
+        [id, userId, change.tier],
       );
-      return { status: 200, record };
+      return { status: 200, record, requests };
     });
   }
 
-  async deleteClassification(userId: string, id: string): Promise<204 | 403 | 404> {
-    return this.database.transaction(async client => {
-      const { rows: [existing] } = await client.query<{ user_id: string }>(
-        'SELECT user_id FROM api_usage WHERE id=$1 AND tier IS NOT NULL AND deleted_at IS NULL FOR UPDATE',
-        [id],
-      );
-      if (!existing) return 404;
-      if (existing.user_id !== userId) return 403;
-      await client.query(
-        'UPDATE api_usage SET deleted_at=now() WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL',
-        [id, userId],
-      );
-      return 204;
-    });
-  }
-
-  async recordEndpointHit(method: string, endpoint: string, userId?: string): Promise<number | undefined> {
-    const endpointSql = `INSERT INTO api_endpoint_stats (method, endpoint, requests, last_requested_at)
+  async recordEndpointHit(method: string, endpoint: string): Promise<void> {
+    await this.database.pool.query(`INSERT INTO api_endpoint_stats (method, endpoint, requests, last_requested_at)
        VALUES ($1, $2, 1, now())
        ON CONFLICT (method, endpoint)
-       DO UPDATE SET requests = api_endpoint_stats.requests + 1, last_requested_at = now()`;
-    if (!userId) {
-      await this.database.pool.query(endpointSql, [method, endpoint]);
-      return undefined;
-    }
+       DO UPDATE SET requests = api_endpoint_stats.requests + 1, last_requested_at = now()`, [method, endpoint]);
+  }
+
+  recordUserRequest(userId: string, method: string, endpoint: string): Promise<number> {
+    return this.incrementUserRequests(this.database.pool, userId, method, endpoint);
+  }
+
+  private withUserUsage<T>(userId: string, work: (client: PoolClient) => Promise<T>): Promise<T> {
+    // Serialize this account's usage reads and writes across API instances, without holding a lock during inference.
     return this.database.transaction(async client => {
-      // Serialize concurrent quota updates per user so committed totals never race across different routes.
       await client.query('SELECT pg_advisory_xact_lock(734182005, hashtext($1))', [userId]);
-      await client.query(endpointSql, [method, endpoint]);
-      await client.query(
-        `INSERT INTO api_user_endpoint_stats (user_id, method, endpoint, requests, last_requested_at)
-         VALUES ($1, $2, $3, 1, now())
-         ON CONFLICT (user_id, method, endpoint)
-         DO UPDATE SET requests = api_user_endpoint_stats.requests + 1, last_requested_at = now()`,
-        [userId, method, endpoint],
-      );
-      const { rows: [total] } = await client.query<{ requests: number }>(
-        `SELECT COALESCE(SUM(requests), 0)::int AS requests FROM api_user_endpoint_stats
-         WHERE user_id=$1 AND NOT (method='GET' AND endpoint='/v1/usage/me')`,
-        [userId],
-      );
-      return total.requests;
+      return work(client);
     });
+  }
+
+  private async incrementUserRequests(
+    client: Pick<PoolClient, 'query'>, userId: string, method: string, endpoint: string,
+  ): Promise<number> {
+    const { rows: [total] } = await client.query<{ requests: number }>(
+      'SELECT portal_record_user_request($1, $2, $3) AS requests', [userId, method, endpoint],
+    );
+    return total.requests;
   }
 
   async dashboard(): Promise<PortalDashboard> {
@@ -213,21 +208,23 @@ export class PostgresPortal {
 
   // The archived connected application also supported account management.
   // Serialize its mutations so concurrent requests cannot remove the last administrator.
-  async manageUser(actor: string, target: string, action: PortalRole | 'delete'): Promise<number> {
-    return this.database.transaction(async client => {
+  async manageUser(actor: string, target: string, action: PortalRole | 'delete'): Promise<ManagementResult> {
+    return this.withUserUsage(actor, async client => {
       await client.query('SELECT pg_advisory_xact_lock(734182005, 3)');
       const { rows: [current] } = await client.query('SELECT role FROM app_users WHERE id=$1', [actor]);
-      if (current?.role !== 'admin') return 403;
+      if (current?.role !== 'admin') return { status: 403 };
+      const method = action === 'delete' ? 'DELETE' : 'PATCH';
+      const requests = await this.incrementUserRequests(client, actor, method, '/v1/admin/users/:id');
       const { rows: [user] } = await client.query('SELECT role FROM app_users WHERE id::text=$1 FOR UPDATE', [target]);
-      if (!user) return 404;
-      if (action === 'delete' && actor === target) return 409;
+      if (!user) return { status: 404, requests };
+      if (action === 'delete' && actor === target) return { status: 409, requests };
       if (user.role === 'admin' && action !== 'admin') {
         const { rows: [admins] } = await client.query("SELECT count(*)::int AS count FROM app_users WHERE role='admin'");
-        if (admins.count < 2) return 409;
+        if (admins.count < 2) return { status: 409, requests };
       }
       if (action === 'delete') await client.query('DELETE FROM app_users WHERE id=$1', [target]);
       else await client.query('UPDATE app_users SET role=$2 WHERE id=$1', [target, action]);
-      return 204;
+      return { status: 204, requests };
     });
   }
 }

@@ -4,6 +4,10 @@ The [public inbox](https://jev-priority-inbox-client.onrender.com/) shows Emerge
 
 The same reader displays fictional samples by default and real deliveries to `priority@ionooambea.resend.app` when Resend is configured. The address panel identifies the active source.
 
+## Interactive API documentation
+
+Open [Swagger UI](https://jev-priority-inbox-api.onrender.com/doc/) or the [local docs](http://localhost:8000/doc/). Try `GET /v1/health`, then execute `POST /v1/auth/login` with your grading account. The browser keeps the session for protected requests. Both `/doc/` and `/api-docs/` use the same [OpenAPI JSON](https://jev-priority-inbox-api.onrender.com/openapi.json).
+
 ## Email classifier demo
 
 Regular users land on the public inbox at `/` after [signing in](https://jev-priority-inbox-client.onrender.com/login) or [creating an account](https://jev-priority-inbox-client.onrender.com/register). Select [**Try the email demo**](https://jev-priority-inbox-client.onrender.com/app) to open the classifier. Administrators land on the [Admin dashboard](https://jev-priority-inbox-client.onrender.com/admin) and can return from the public inbox. The dashboard shows completed requests for every API operation and each registered account’s ID, email and counted usage. Previously untracked traffic is counted from deployment onward.
@@ -12,7 +16,7 @@ Enter a subject and message on the left. The browser requests Jev through an aut
 
 A visible demo checks for new history every five minutes. These account reads keep the API available while the demo is on screen. Hidden tabs pause the timer. After a long absence, returning to the demo starts a history read and can wake the free Render API. [History refresh](src/client/DemoHistoryRefresh.ts) · [Visibility tests](tests/demo-history-refresh.test.ts)
 
-The API records each user's counted functional API requests in Neon (`api_user_endpoint_stats`) alongside classification receipts in `api_usage`. Every registered account includes 20 free API calls; once exhausted, the API signals the limit via `GET /v1/usage/me` and `X-API-*` headers while continuing service, and the client displays the user's call count and warning banner. The browser retries unconfirmed receipts in the background and when you reconnect or reopen the demo. Receipts contain only result metadata.
+Every registered account gets 20 free API calls. Jev results appear before usage and history are saved. The [server retries failed writes](src/server/application/ClassificationRetry.ts) with increasing delays up to 30 seconds. The browser keeps signed result metadata until acknowledged and retries on a timer, reconnect or reload. Saving the history row and incrementing usage share one transaction, so server and browser retries count each inference once. The usage display updates when saving succeeds. At 20 saved calls it shows a warning and service continues. Classification edits and deletions commit together with their usage increment.
 
 Set `INITIAL_ADMIN_EMAIL` and `INITIAL_ADMIN_PASSWORD` together on the API service to create the initial administrator. Use an unused address. Restarts preserve existing accounts and passwords. Public registrations always receive the user role. For another frontend host, set `CLIENT_ORIGIN` to its exact origin. An existing `APP_JWT_SECRET` of at least 32 bytes is supported. Otherwise the API creates a private random signing key in Neon so sessions survive redeploys. Keep credentials and signing keys out of submissions.
 
@@ -68,6 +72,6 @@ The [public reader](src/client/PriorityInbox.tsx), its [styles](src/client/prior
 
 The [portal UI](src/client/Portal.tsx) uses [localized copy](src/locales/portal.ts) and a [shared response contract](src/shared/portal.ts). [Navigation tests](tests/portal-navigation.test.ts) cover the [sign-in and role redirects](src/client/PortalNavigation.ts). [PortalApi](src/server/application/PortalApi.ts) uses [PortalAuth](src/server/application/PortalAuth.ts) and [PostgresPortal](src/server/infrastructure/PostgresPortal.ts). [Browser tests](tests/browser/portal.spec.ts) use a [loopback Jev stand-in](tests/browser-jev.ts).
 
-The [browser demo](src/client/ClassifierDemo.tsx) applies the [shared priority policy](src/shared/PriorityPolicy.ts) and [retries receipts](src/client/DemoReceipts.ts). The [relay](src/server/application/BrowserDemoApi.ts) uses the [TypeSafe adapter](src/server/adapters/TypeSafeJev.ts). [Integration tests](tests/browser-demo.test.ts) cover delayed writes, usage and replay.
+The [browser demo](src/client/ClassifierDemo.tsx) applies the [shared priority policy](src/shared/PriorityPolicy.ts) and [retries receipts](src/client/DemoReceipts.ts). The [relay](src/server/application/BrowserDemoApi.ts) uses the [TypeSafe adapter](src/server/adapters/TypeSafeJev.ts). [Integration tests](tests/browser-demo.test.ts) cover delayed writes, usage and replay. [Persistence browser tests](tests/browser/usage-saving.spec.ts) verify result visibility during storage failures and receipt recovery after reload.
 
-The optional `npm run compare` command also requires `GEMINI_API_KEY` for the model comparison. See the [API contract](docs/api.md) and [architecture](docs/architecture.md) for the public demo.
+The [OpenAPI definition](src/locales/openapi.json) is covered by a [contract test](tests/openapi.test.ts) and a [Swagger UI browser test](tests/browser/swagger.spec.ts). [JSON error tests](tests/json-errors.test.ts) compare the [error handlers](src/server/http/ApiErrors.ts) and [localized messages](src/locales/apiErrors.ts) with the documented responses. See the [API reference](docs/api.md) and [architecture](docs/architecture.md). The optional `npm run compare` command also requires `GEMINI_API_KEY`.

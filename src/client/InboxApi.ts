@@ -22,7 +22,7 @@ export class InboxApi {
     this.notifyUsage(response.headers);
     if (!response.ok) {
       const result = await response.json().catch(() => null);
-      throw Object.assign(new Error(result?.error || en.unavailable), { status: response.status });
+      throw Object.assign(new Error(result?.error || en.unavailable), { status: response.status, receipt: result?.receipt });
     }
     return response.status === 204 ? undefined as T : response.json();
   }
