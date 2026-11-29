@@ -2,7 +2,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { AddressInfo } from 'node:net';
-import express from 'express';
 import { createPublicInboxApi } from '../src/server/http/PublicInboxApi.js';
 import { PublicPriorityInbox } from '../src/server/application/PublicPriorityInbox.js';
 import { PortalApi } from '../src/server/application/PortalApi.js';
@@ -30,15 +29,6 @@ test('the dashboard lists every documented operation and persists completed requ
   const portal = await PortalApi.open(database, undefined, testEnv);
   const app = createPublicInboxApi(inbox, portal);
 
-  // Verify parameterized routes normalize to their Express route template (e.g. :id).
-  const extraRouter = express.Router();
-  extraRouter.use(portal.endpointStats.track('/v1'));
-  extraRouter.patch('/items/:id', (_req, res) => res.json({ ok: true }));
-  extraRouter.delete('/items/:id', (_req, res) => res.sendStatus(204));
-  app.use('/v1', extraRouter);
-  app.get('/doc', (_req, res) => res.json({ openapi: '3.0.0' }));
-  app.get('/doc/openapi.json', (_req, res) => res.json({ openapi: '3.0.0' }));
-
   const server = app.listen(0, '127.0.0.1');
   await new Promise<void>(resolve => server.once('listening', resolve));
   t.after(() => { server.closeAllConnections(); server.close(); });
@@ -65,7 +55,7 @@ test('the dashboard lists every documented operation and persists completed requ
   // Include API errors that occur before Express enters the route. Ignore unrelated paths and preflight.
   assert.equal((await fetch(`${origin}/v1/health`)).status, 200);
   assert.equal((await fetch(`${origin}/doc`)).status, 200);
-  assert.equal((await fetch(`${origin}/doc/openapi.json`)).status, 200);
+  assert.equal((await fetch(`${origin}/openapi.json`)).status, 200);
   assert.equal((await fetch(`${origin}/v1/unknown-route`)).status, 404);
   assert.equal((await fetch(`${origin}/v1/auth/me`, { headers: { Cookie: adminCookie } })).status, 200);
   assert.equal((await fetch(`${origin}/v1/classify`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status, 401);
@@ -80,20 +70,22 @@ test('the dashboard lists every documented operation and persists completed requ
   assert.equal((await fetch(`${origin}/v1/priority?include=routine`)).status, 200);
   assert.equal((await fetch(`${origin}/v1/classifications`, { headers: { Cookie: adminCookie } })).status, 200);
   assert.equal((await fetch(`${origin}/v1/usage/me`, { headers: { Cookie: adminCookie } })).status, 200);
-  assert.equal((await fetch(`${origin}/v1/items/first-id`, { method: 'PATCH' })).status, 200);
-  assert.equal((await fetch(`${origin}/v1/items/second-id`, { method: 'PATCH' })).status, 200);
-  assert.equal((await fetch(`${origin}/v1/items/third-id`, { method: 'DELETE' })).status, 204);
+  for (const id of ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002']) {
+    assert.equal((await fetch(`${origin}/v1/classifications/${id}`, { method: 'PUT',
+      headers: { Cookie: adminCookie, 'Content-Type': 'application/json' }, body: '{"tier":"Routine"}' })).status, 404);
+  }
+  assert.equal((await fetch(`${origin}/v1/classifications/00000000-0000-4000-8000-000000000003`,
+    { method: 'DELETE', headers: { Cookie: adminCookie } })).status, 404);
 
   const updatedDashboard = await fetch(`${origin}/v1/admin/dashboard`, { headers: { Cookie: adminCookie } });
   const updated = await updatedDashboard.json() as PortalDashboard;
   assert.equal(findStat(updated.endpoints, 'GET', '/v1/priority')?.requests, 2);
   assert.equal(findStat(updated.endpoints, 'GET', '/v1/classifications')?.requests, 2);
-  assert.equal(findStat(updated.endpoints, 'PUT', '/v1/classifications/:id')?.requests, 1);
+  assert.equal(findStat(updated.endpoints, 'PUT', '/v1/classifications/:id')?.requests, 3);
   assert.equal(findStat(updated.endpoints, 'GET', '/v1/usage/me')?.requests, 1);
-  assert.equal(findStat(updated.endpoints, 'PATCH', '/v1/items/:id')?.requests, 2);
-  assert.equal(findStat(updated.endpoints, 'DELETE', '/v1/items/:id')?.requests, 1);
+  assert.equal(findStat(updated.endpoints, 'DELETE', '/v1/classifications/:id')?.requests, 1);
   assert.equal(findStat(updated.endpoints, 'POST', '/v1/classify')?.requests, 1);
-  assert.equal(updated.users.find(user => user.email === testEnv.INITIAL_ADMIN_EMAIL)?.requests, 1);
+  assert.equal(updated.users.find(user => user.email === testEnv.INITIAL_ADMIN_EMAIL)?.requests, 4);
   assert.equal(findStat(updated.endpoints, 'GET', '/v1/health')?.requests, 1);
   assert.equal(findStat(updated.endpoints, 'GET', '/v1/auth/me')?.requests, 1);
   assert.equal(findStat(updated.endpoints, 'POST', '/v1/auth/login')?.requests, 1);
@@ -101,7 +93,7 @@ test('the dashboard lists every documented operation and persists completed requ
   assert.equal(findStat(updated.endpoints, 'GET', '/v1/unknown-route'), undefined);
   assert.equal(findStat(updated.endpoints, 'OPTIONS', '/v1/classify'), undefined);
   assert.equal(findStat(updated.endpoints, 'GET', '/doc'), undefined);
-  assert.equal(findStat(updated.endpoints, 'GET', '/doc/openapi.json'), undefined);
+  assert.equal(findStat(updated.endpoints, 'GET', '/openapi.json'), undefined);
 
   // Re-opening PortalApi against the same database retains persisted counts.
   await portal.endpointStats.flush();
@@ -116,7 +108,7 @@ test('the dashboard lists every documented operation and persists completed requ
   assert.equal(findStat(persisted.endpoints, 'GET', '/v1/priority')?.requests, 2);
   assert.equal(findStat(persisted.endpoints, 'GET', '/v1/usage/me')?.requests, 1);
   assert.equal(findStat(persisted.endpoints, 'GET', '/v1/admin/dashboard')?.requests, 2);
-  assert.equal(findStat(persisted.endpoints, 'PATCH', '/v1/items/:id')?.requests, 2);
+  assert.equal(findStat(persisted.endpoints, 'PUT', '/v1/classifications/:id')?.requests, 3);
 });
 
 test('migration seeds historical api_usage totals into api_endpoint_stats once without double-counting', async t => {
@@ -157,7 +149,7 @@ test('migration seeds historical api_usage totals into api_endpoint_stats once w
   assert.equal(userRows[0].requests, 3);
 });
 
-test('authenticated counter writes roll back api_endpoint_stats when api_user_endpoint_stats fails', async t => {
+test('a rejected user counter transaction cannot add any usage or change already recorded traffic', async t => {
   const database = await createTestStore();
   t.after(() => database.pool.end());
   const store = await PostgresPortal.open(database);
@@ -169,9 +161,9 @@ test('authenticated counter writes roll back api_endpoint_stats when api_user_en
   );
   assert.equal(before.rows[0].requests, 1);
 
-  // Force the second write (api_user_endpoint_stats) to fail with an FK violation on nonexistent user_id.
+  // The missing account cannot receive a usage entry.
   await assert.rejects(
-    () => store.recordEndpointHit('POST', '/v1/classify', '00000000-0000-4000-8000-000000000999'),
+    () => store.recordUserRequest('00000000-0000-4000-8000-000000000999', 'POST', '/v1/classify'),
     /foreign key|23503/i,
   );
 

@@ -5,15 +5,13 @@ import type { AddressInfo } from 'node:net';
 import express from 'express';
 import { EndpointStatsTracker } from '../src/server/application/EndpointStatsTracker.js';
 
-test('endpoint traffic includes free and rejected calls while user totals count eligible requests', async t => {
+test('global traffic includes completed free and rejected requests and zero-traffic routes', async t => {
   const counts = new Map<string, number>();
-  const userCounts = new Map<string, number>();
   const tracker = new EndpointStatsTracker({
-    async recordEndpointHit(method: string, endpoint: string, userId?: string) {
+    async recordEndpointHit(method: string, endpoint: string) {
       await new Promise(resolve => setTimeout(resolve, 10));
       const key = `${method} ${endpoint}`;
       counts.set(key, (counts.get(key) ?? 0) + 1);
-      if (userId) userCounts.set(userId, (userCounts.get(userId) ?? 0) + 1);
     },
   });
 
@@ -51,7 +49,7 @@ test('endpoint traffic includes free and rejected calls while user totals count 
       const [method, endpoint] = key.split(' ');
       return { method, endpoint, requests };
     });
-    res.json({ endpoints: tracker.mergeWithCatalog(stored), users: Object.fromEntries(userCounts) });
+    res.json({ endpoints: tracker.mergeWithCatalog(stored) });
   });
   app.use('/v1', portal);
 
@@ -81,9 +79,8 @@ test('endpoint traffic includes free and rejected calls while user totals count 
 
   const response = await fetch(`${origin}/v1/admin/dashboard`);
   assert.equal(response.status, 200);
-  const { endpoints, users } = await response.json() as {
+  const { endpoints } = await response.json() as {
     endpoints: Array<{ method: string; endpoint: string; requests: number }>;
-    users: Record<string, number>;
   };
 
   const countOf = (method: string, endpoint: string) =>
@@ -93,9 +90,6 @@ test('endpoint traffic includes free and rejected calls while user totals count 
   assert.equal(countOf('POST', '/v1/demo/inference'), 2);
   assert.equal(countOf('PATCH', '/v1/items/:id'), 3);
   assert.equal(countOf('DELETE', '/v1/items/:id'), 1);
-  // Per-user attribution sums all authenticated functional endpoints and excludes public/rejected calls.
-  assert.equal(users['user-a'], 3);
-  assert.equal(users['user-b'], 1);
   // Tracked catalog routes without traffic still appear with 0 counts.
   assert.equal(countOf('POST', '/v1/classify'), 0);
   assert.equal(countOf('GET', '/v1/classifications'), 0);
@@ -115,7 +109,7 @@ test('endpoint traffic includes free and rejected calls while user totals count 
   assert.equal(endpoints[endpoints.length - 1].requests, 0);
 });
 
-test('EndpointStatsTracker logs write failures without leaking request payloads or breaking responses', async t => {
+test('a global traffic write failure is logged without leaking private response data', async t => {
   const logged: unknown[][] = [];
   t.mock.method(console, 'error', (...args: unknown[]) => { logged.push(args); });
 

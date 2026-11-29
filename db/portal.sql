@@ -84,3 +84,18 @@ ON CONFLICT (user_id, method, endpoint) DO NOTHING;
 
 -- Usage checks count toward global traffic. Only their old per-user charges are removed.
 DELETE FROM api_user_endpoint_stats WHERE method = 'GET' AND endpoint = '/v1/usage/me';
+
+-- Run the lock, increment and total inside the session query's transaction.
+-- VOLATILE gives the SUM a fresh snapshot after waiting for another request from this user.
+CREATE OR REPLACE FUNCTION portal_record_user_request(p_user_id uuid, p_method text, p_endpoint text)
+RETURNS integer LANGUAGE sql VOLATILE STRICT AS $$
+  SELECT pg_advisory_xact_lock(734182005, hashtext(p_user_id::text));
+
+  INSERT INTO api_user_endpoint_stats (user_id, method, endpoint, requests, last_requested_at)
+  VALUES (p_user_id, p_method, p_endpoint, 1, now())
+  ON CONFLICT (user_id, method, endpoint) DO UPDATE
+  SET requests = api_user_endpoint_stats.requests + 1, last_requested_at = EXCLUDED.last_requested_at;
+
+  SELECT COALESCE(SUM(requests), 0)::int FROM api_user_endpoint_stats
+  WHERE user_id = p_user_id AND NOT (method = 'GET' AND endpoint = '/v1/usage/me');
+$$;

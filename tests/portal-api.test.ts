@@ -49,10 +49,21 @@ test('registration, login, JWT revocation, role authorization, Netlify classific
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
   const base = `http://127.0.0.1:${address.port}/v1`;
-  const request = (path: string, method = 'GET', body?: unknown, cookie = '') => portalFetch(base + path, {
-    method, headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(cookie ? { Cookie: cookie } : {}) },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  const request = async (path: string, method = 'GET', body?: unknown, cookie = '') => {
+    const response = await portalFetch(base + path, {
+      method, headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(cookie ? { Cookie: cookie } : {}) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    // An API client can acknowledge the signed outcome after receiving the classification.
+    const receipt = path === '/classify' && (await response.clone().json()).receipt;
+    if (receipt) {
+      const saved = await portalFetch(base + '/demo/receipts', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: JSON.stringify(receipt),
+      });
+      assert.equal(saved.status, 204);
+    }
+    return response;
+  };
 
   try {
     const origin = process.env.CLIENT_ORIGIN!;
@@ -172,7 +183,7 @@ test('registration, login, JWT revocation, role authorization, Netlify classific
     assert.equal((await request('/auth/logout', 'POST', {}, userCookie)).status, 204);
     assert.equal((await request('/auth/me', 'GET', undefined, userCookie)).status, 401);
   } finally {
-    server.close(); server.closeAllConnections(); await database.pool.end();
+    server.close(); server.closeAllConnections(); await portal.close(); await portal.endpointStats.flush(); await database.pool.end();
   }
 });
 

@@ -1,0 +1,1093 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Jev Priority Inbox API",
+    "version": "1.0.0",
+    "description": "Open an operation, select **Try it out**, then **Execute**. Start with `GET /v1/health`.\n\nTo test the classifier, run `POST /v1/auth/login` with the email and password supplied for grading. Then execute the example in `POST /v1/classify` and check `GET /v1/usage/me`. The browser sends the session cookie automatically. Use `POST /v1/auth/logout` to sign out or switch accounts.\n\nVersioned API routes use /v1. All error bodies use application/json with an error message. An unknown /v1 path or unsupported method returns 404 with {\"error\":\"API endpoint not found.\"}. Successful 204 responses have no body. The inbound webhook acknowledges delivery with plain-text OK."
+  },
+  "servers": [{"url":"/"}],
+  "tags": [{"name":"Inbox"},{"name":"Accounts"},{"name":"Classification"},{"name":"Administration"},{"name":"Resend"}],
+  "paths": {
+    "/v1/health": {
+      "get": {
+        "operationId": "getHealth",
+        "tags": ["Inbox"],
+        "summary": "Check API health",
+        "responses": {
+          "200": {
+            "description": "The API has started and initialized PostgreSQL.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status","storage"],
+                  "properties": {"status":{"type":"string","enum":["ok"]},"storage":{"type":"string","enum":["postgresql"]}}
+                },
+                "example": {"status":"ok","storage":"postgresql"}
+              }
+            }
+          },
+          "500": {"$ref":"#/components/responses/InternalError"}
+        }
+      }
+    },
+    "/v1/priority": {
+      "get": {
+        "operationId": "getPriorityInbox",
+        "tags": ["Inbox"],
+        "summary": "Read the public priority inbox",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "include",
+            "description": "Select routine to include lower-priority subjects and arrival times.",
+            "schema": {"type":"string","enum":["routine"]}
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The current inbox.",
+            "content": {
+              "application/json": {
+                "schema": {"$ref":"#/components/schemas/Inbox"},
+                "example": {
+                  "cards": [
+                    {
+                      "id": "example-id",
+                      "tier": "Emergency",
+                      "subject": "Checkout is down",
+                      "preview": "Payments are failing for every customer right now.",
+                      "receivedAt": "2026-11-20T18:10:00.000Z"
+                    }
+                  ],
+                  "routineCount": 2,
+                  "processing": {"pending":0,"failed":0},
+                  "reviewAvailable": true
+                }
+              }
+            }
+          },
+          "500": {"$ref":"#/components/responses/InternalError"},
+          "503": {
+            "description": "The inbox could not be read.",
+            "content": {
+              "application/json": {"schema":{"$ref":"#/components/schemas/Error"},"examples":{"inbox":{"value":{"error":"The inbox is temporarily unavailable."}}}}
+            }
+          }
+        }
+      }
+    },
+    "/v1/auth/register": {
+      "post": {
+        "operationId": "register",
+        "tags": ["Accounts"],
+        "summary": "Create a regular user account",
+        "description": "Use an unused email address. Registration also signs the new user in.",
+        "requestBody": {"$ref":"#/components/requestBodies/Credentials"},
+        "responses": {
+          "201": {"$ref":"#/components/responses/SignedIn"},
+          "400": {
+            "description": "Malformed JSON or invalid email/password.",
+            "content": {
+              "application/json": {
+                "schema": {"$ref":"#/components/schemas/Error"},
+                "examples": {
+                  "json": {"value":{"error":"Invalid request."}},
+                  "credentials": {"value":{"error":"Use a valid email and a password between 3 and 256 characters."}}
+                }
+              }
+            }
+          },
+          "403": {"$ref":"#/components/responses/Forbidden"},
+          "409": {
+            "description": "The email is registered or reserved.",
+            "content": {
+              "application/json": {
+                "schema": {"$ref":"#/components/schemas/Error"},
+                "examples": {"duplicate":{"value":{"error":"An account with this email already exists."}}}
+              }
+            }
+          },
+          "413": {"$ref":"#/components/responses/TooLarge"},
+          "415": {"$ref":"#/components/responses/UnsupportedMedia"},
+          "503": {"$ref":"#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/auth/login": {
+      "post": {
+        "operationId": "login",
+        "tags": ["Accounts"],
+        "summary": "Sign in with your grading account",
+        "description": "Replace both example values with your own account details before executing.",
+        "requestBody": {"$ref":"#/components/requestBodies/Credentials"},
+        "responses": {
+          "200": {"$ref":"#/components/responses/SignedIn"},
+          "400": {"$ref":"#/components/responses/InvalidInput"},
+          "401": {
+            "description": "Email or password is incorrect.",
+            "content": {
+              "application/json": {"schema":{"$ref":"#/components/schemas/Error"},"examples":{"credentials":{"value":{"error":"Email or password is incorrect."}}}}
+            }
+          },
+          "403": {"$ref":"#/components/responses/Forbidden"},
+          "413": {"$ref":"#/components/responses/TooLarge"},
+          "415": {"$ref":"#/components/responses/UnsupportedMedia"},
+          "429": {
+            "description": "Too many login attempts.",
+            "content": {
+              "application/json": {
+                "schema": {"$ref":"#/components/schemas/Error"},
+                "examples": {"attempts":{"value":{"error":"Too many login attempts. Try again shortly."}}}
+              }
+            }
+          },
+          "503": {"$ref":"#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/auth/me": {
+      "get": {
+        "operationId": "getAccount",
+        "tags": ["Accounts"],
+        "summary": "Read the signed-in account",
+        "security": [{"sessionCookie":[]}],
+        "responses": {
+          "200": {
+            "description": "Your account and role.",
+            "content": {
+              "application/json": {
+                "schema": {"$ref":"#/components/schemas/User"},
+                "example": {"id":"d9428888-122b-4a7e-a5e5-448a7e44e7a1","email":"user@example.com","role":"user"}
+              }
+            }
+          },
+          "400": {"$ref":"#/components/responses/InvalidInput"},
+          "401": {"$ref":"#/components/responses/SignInRequired"},
+          "403": {"$ref":"#/components/responses/Forbidden"},
+          "413": {"$ref":"#/components/responses/TooLarge"},
+          "415": {"$ref":"#/components/responses/UnsupportedMedia"},
+          "503": {"$ref":"#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/auth/logout": {
+      "post": {
+        "operationId": "logout",
+        "tags": ["Accounts"],
+        "summary": "Sign out of this browser session",
+        "responses": {
+          "204": {"description":"The session cookie is cleared. The response body is empty."},
+          "400": {"$ref":"#/components/responses/InvalidInput"},
+          "403": {"$ref":"#/components/responses/Forbidden"},
+          "413": {"$ref":"#/components/responses/TooLarge"},
+          "415": {"$ref":"#/components/responses/UnsupportedMedia"},
+          "503": {"$ref":"#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/classify": {
+      "post": {
+        "operationId": "classifyEmail",
+        "tags": ["Classification"],
+        "summary": "Classify an email with Jev",
+        "description": "Requires a session. Classifies subject and text with optional role and timeZone. Returns the decision and a signed receipt before saving usage and history. Retain the receipt and submit it to POST /v1/demo/receipts until acknowledged.",
+        "security": [{"sessionCookie":[]}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["subject","text"],
+                "properties": {
+                  "subject": {"type":"string","minLength":1,"maxLength":500},
+                  "text": {"type":"string","minLength":1,"maxLength":10000},
+                  "role": {"type":"string","maxLength":120,"default":"On-call service owner"},
+                  "timeZone": {"type":"string","default":"America/Vancouver"}
+                }
+              },
+              "example": {
+                "subject": "Sign-off needed by noon",
+                "text": "Please approve the slides by noon today. We need your approval to deliver the presentation on time."
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Jev decision returned before its usage and history are saved.",
+            "content": {
+              "application/json": {
+                "schema": {"$ref":"#/components/schemas/Classification"},
+                "example": {
+                  "id": "d9428888-122b-4a7e-a5e5-448a7e44e7a1",
+                  "tier": "Emergency",
+                  "score": 97,
+                  "model": "jev-1.14.0",
+                  "provider": "Jev",
+                  "durationMs": 812,
+                  "receipt": {
+                    "inference": {
+                      "id": "d9428888-122b-4a7e-a5e5-448a7e44e7a1",
+                      "userId": "d9428888-122b-4a7e-a5e5-448a7e44e7a2",
+                      "createdAt": "2026-11-20T18:10:00.000Z",
+                      "durationMs": 812,
+                      "model": "jev-1.14.0",
+                      "probabilities": {"Emergency":0.97,"Urgent":0.02,"Routine":0.01},
+                      "inputTokens": null,
+                      "outputTokens": null,
+                      "endpoint": "/v1/classify",
+                      "usageVersion": 2,
+                      "status": 200
+                    },
+                    "signature": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON or invalid classification input.",
+            "content": {
+              "application/json": {
+                "schema": {"$ref":"#/components/schemas/Error"},
+                "examples": {
+                  "json": {"value":{"error":"Invalid request."}},
+                  "input": {
+                    "value": {
+                      "error": "Provide a subject (max 500 characters) and message (max 10,000 characters).",
+                      "receipt": {
+                        "inference": {
+                          "id": "d9428888-122b-4a7e-a5e5-448a7e44e7a1",
+                          "userId": "d9428888-122b-4a7e-a5e5-448a7e44e7a1",
+                          "createdAt": "2026-11-20T18:10:00.000Z",
+                          "durationMs": 812,
+                          "endpoint": "/v1/classify",
+                          "usageVersion": 2,
+                          "status": 400
+                        },
+                        "signature": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {"$ref":"#/components/responses/SignInRequired"},
+          "403": {"$ref":"#/components/responses/Forbidden"},
+          "413": {"$ref":"#/components/responses/TooLarge"},
+          "415": {"$ref":"#/components/responses/UnsupportedMedia"},
+          "502": {
+            "description": "Jev failed to produce a valid decision.",
+            "content": {
+              "application/json": {
+                "schema": {"$ref":"#/components/schemas/Error"},
+                "examples": {
+                  "provider": {
+                    "value": {
+                      "error": "Jev could not classify this message. Please try again.",
+                      "receipt": {
+                        "inference": {
+                          "id": "d9428888-122b-4a7e-a5e5-448a7e44e7a1",
+                          "userId": "d9428888-122b-4a7e-a5e5-448a7e44e7a1",
+                          "createdAt": "2026-11-20T18:10:00.000Z",
+                          "durationMs": 812,
+                          "endpoint": "/v1/classify",
+                          "usageVersion": 2,
+                          "status": 502
+                        },
+                        "signature": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Session storage is unavailable or Jev is not configured.",
+            "content": {
+              "application/json": {
+                "schema": {"$ref":"#/components/schemas/Error"},
+                "examples": {
+                  "storage": {"value":{"error":"The service is temporarily unavailable."}},
+                  "configuration": {
+                    "value": {
+                      "error": "Jev classification is not configured. Contact the application administrator.",
+                      "receipt": {
+                        "inference": {
+                          "id": "d9428888-122b-4a7e-a5e5-448a7e44e7a1",
+                          "userId": "d9428888-122b-4a7e-a5e5-448a7e44e7a1",
+                          "createdAt": "2026-11-20T18:10:00.000Z",
+                          "durationMs": 812,
+                          "endpoint": "/v1/classify",
+                          "usageVersion": 2,
+                          "status": 503
+                        },
+                        "signature": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/demo/inference": {
+      "post": {
+        "operationId": "inferDemoPriority",
+        "tags": ["Classification"],
+        "summary": "Request Jev probabilities for the browser demo",
+        "security": [{"sessionCookie":[]}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["subject","text"],
+                "properties": {"subject":{"type":"string","minLength":1,"maxLength":500},"text":{"type":"string","minLength":1,"maxLength":10000}}
+              },
+              "example": {
+                "subject": "Sign-off needed by noon",
+                "text": "Please approve the slides by noon today. We need your approval to deliver the presentation on time."
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Signed result available to the browser before the history write.",
+            "content": {
+              "application/json": {
+                "schema": {"$ref":"#/components/schemas/DemoReceipt"},
+                "example": {
+                  "inference": {
+                    "id": "d9428888-122b-4a7e-a5e5-448a7e44e7a1",
+                    "userId": "d9428888-122b-4a7e-a5e5-448a7e44e7a1",
+                    "createdAt": "2026-11-20T18:10:00.000Z",
+                    "durationMs": 812,
+                    "model": "jev-1.14.0",
+                    "probabilities": {"Emergency":0.97,"Urgent":0.02,"Routine":0.01},
+                    "inputTokens": 120,
+                    "outputTokens": 20,
+                    "endpoint": "/v1/demo/inference",
+                    "usageVersion": 2,
+                    "status": 200
+                  },
+                  "signature": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON or invalid classification input.",
+            "content": {
+              "application/json": {
+                "schema": {"$ref":"#/components/schemas/Error"},
+                "examples": {
+                  "json": {"value":{"error":"Invalid request."}},
+                  "input": {
+                    "value": {
+                      "error": "Provide a subject (max 500 characters) and message (max 10,000 characters).",
+                      "receipt": {
+                        "inference": {
+                          "id": "d9428888-122b-4a7e-a5e5-448a7e44e7a1",
+                          "userId": "d9428888-122b-4a7e-a5e5-448a7e44e7a1",
+                          "createdAt": "2026-11-20T18:10:00.000Z",
+                          "durationMs": 812,
+                          "endpoint": "/v1/demo/inference",
+                          "usageVersion": 2,
+                          "status": 400
+                        },
+                        "signature": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {"$ref":"#/components/responses/SignInRequired"},
+          "403": {"$ref":"#/components/responses/Forbidden"},
+          "413": {"$ref":"#/components/responses/TooLarge"},
+          "415": {"$ref":"#/components/responses/UnsupportedMedia"},
+          "502": {
+            "description": "Jev failed to produce a valid decision.",
+            "content": {
+              "application/json": {
+                "schema": {"$ref":"#/components/schemas/Error"},
+                "examples": {
+                  "provider": {
+                    "value": {
+                      "error": "Jev could not classify this message. Please try again.",
+                      "receipt": {
+                        "inference": {
+                          "id": "d9428888-122b-4a7e-a5e5-448a7e44e7a1",
+                          "userId": "d9428888-122b-4a7e-a5e5-448a7e44e7a1",
+                          "createdAt": "2026-11-20T18:10:00.000Z",
+                          "durationMs": 812,
+                          "endpoint": "/v1/demo/inference",
+                          "usageVersion": 2,
+                          "status": 502
+                        },
+                        "signature": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Session storage is unavailable or Jev is not configured.",
+            "content": {
+              "application/json": {
+                "schema": {"$ref":"#/components/schemas/Error"},
+                "examples": {
+                  "storage": {"value":{"error":"The service is temporarily unavailable."}},
+                  "configuration": {
+                    "value": {
+                      "error": "Jev classification is not configured. Contact the application administrator.",
+                      "receipt": {
+                        "inference": {
+                          "id": "d9428888-122b-4a7e-a5e5-448a7e44e7a1",
+                          "userId": "d9428888-122b-4a7e-a5e5-448a7e44e7a1",
+                          "createdAt": "2026-11-20T18:10:00.000Z",
+                          "durationMs": 812,
+                          "endpoint": "/v1/demo/inference",
+                          "usageVersion": 2,
+                          "status": 503
+                        },
+                        "signature": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "description": "Requires a session and subject and text. Returns signed Jev probabilities before saving usage and history. The server retries failed writes. The browser stores the receipt and retries independently."
+      }
+    },
+    "/v1/demo/receipts": {
+      "post": {
+        "operationId": "saveDemoReceipt",
+        "tags": ["Classification"],
+        "summary": "Confirm a browser demo history entry",
+        "description": "Submit the original signed inference object and signature under its owning account. Success and failure receipts are accepted. The response headers report saved usage. Replaying an acknowledged receipt is safe and acknowledgement attempts do not consume the free allowance.",
+        "security": [{"sessionCookie":[]}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref":"#/components/schemas/OutcomeReceipt"},
+              "examples": {
+                "success": {
+                  "value": {
+                    "inference": {
+                      "id": "d9428888-122b-4a7e-a5e5-448a7e44e7a1",
+                      "userId": "d9428888-122b-4a7e-a5e5-448a7e44e7a1",
+                      "createdAt": "2026-11-20T18:10:00.000Z",
+                      "durationMs": 812,
+                      "model": "jev-1.14.0",
+                      "probabilities": {"Emergency":0.97,"Urgent":0.02,"Routine":0.01},
+                      "inputTokens": 120,
+                      "outputTokens": 20,
+                      "endpoint": "/v1/demo/inference",
+                      "usageVersion": 2,
+                      "status": 200
+                    },
+                    "signature": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                  }
+                },
+                "failure": {
+                  "value": {
+                    "inference": {
+                      "id": "d9428888-122b-4a7e-a5e5-448a7e44e7a1",
+                      "userId": "d9428888-122b-4a7e-a5e5-448a7e44e7a1",
+                      "createdAt": "2026-11-20T18:10:00.000Z",
+                      "durationMs": 812,
+                      "endpoint": "/v1/demo/inference",
+                      "usageVersion": 2,
+                      "status": 502
+                    },
+                    "signature": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "The receipt is saved.",
+            "headers": {
+              "X-API-Usage-Count": {"schema":{"type":"integer","minimum":0},"description":"Saved personal request count."},
+              "X-API-Free-Limit": {"schema":{"type":"integer","enum":[20]}},
+              "X-API-Limit-Exceeded": {"schema":{"type":"boolean"}}
+            }
+          },
+          "400": {"$ref":"#/components/responses/InvalidInput"},
+          "401": {"$ref":"#/components/responses/SignInRequired"},
+          "403": {"$ref":"#/components/responses/Forbidden"},
+          "413": {"$ref":"#/components/responses/TooLarge"},
+          "415": {"$ref":"#/components/responses/UnsupportedMedia"},
+          "503": {"$ref":"#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/usage/me": {
+      "get": {
+        "operationId": "getUsage",
+        "tags": ["Classification"],
+        "summary": "Read your API usage",
+        "security": [{"sessionCookie":[]}],
+        "responses": {
+          "200": {
+            "description": "Your request counts and the latest manually verified team credit balance.",
+            "content": {
+              "application/json": {
+                "schema": {"$ref":"#/components/schemas/Usage"},
+                "example": {
+                  "requests": 4,
+                  "freeLimit": 20,
+                  "remainingFreeCalls": 16,
+                  "limitExceeded": false,
+                  "warning": null,
+                  "successful": 3,
+                  "lastRequest": "2026-11-20T18:10:00.000Z",
+                  "netlifyCreditBalance": null
+                }
+              }
+            }
+          },
+          "400": {"$ref":"#/components/responses/InvalidInput"},
+          "401": {"$ref":"#/components/responses/SignInRequired"},
+          "403": {"$ref":"#/components/responses/Forbidden"},
+          "413": {"$ref":"#/components/responses/TooLarge"},
+          "415": {"$ref":"#/components/responses/UnsupportedMedia"},
+          "503": {"$ref":"#/components/responses/Unavailable"}
+        },
+        "description": "This lookup is free and reports saved usage. A classification awaiting persistence appears after its receipt is saved. The 20th saved call exhausts the allowance and further calls continue."
+      }
+    },
+    "/v1/classifications": {
+      "get": {
+        "operationId": "getHistory",
+        "tags": ["Classification"],
+        "summary": "Read your latest 50 successful classifications",
+        "security": [{"sessionCookie":[]}],
+        "responses": {
+          "200": {
+            "description": "Your decisions, newest first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["results"],
+                  "properties": {"results":{"type":"array","maxItems":50,"items":{"$ref":"#/components/schemas/HistoryEntry"}}}
+                },
+                "example": {
+                  "results": [
+                    {
+                      "id": "d9428888-122b-4a7e-a5e5-448a7e44e7a1",
+                      "tier": "Emergency",
+                      "score": 97,
+                      "model": "jev-1.14.0",
+                      "createdAt": "2026-11-20T18:10:00.000Z"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {"$ref":"#/components/responses/InvalidInput"},
+          "401": {"$ref":"#/components/responses/SignInRequired"},
+          "403": {"$ref":"#/components/responses/Forbidden"},
+          "413": {"$ref":"#/components/responses/TooLarge"},
+          "415": {"$ref":"#/components/responses/UnsupportedMedia"},
+          "503": {"$ref":"#/components/responses/Unavailable"}
+        },
+        "description": "Returns up to 50 non-deleted saved classifications. This history read counts toward personal usage."
+      }
+    },
+    "/v1/admin/dashboard": {
+      "get": {
+        "operationId": "getDashboard",
+        "tags": ["Administration"],
+        "summary": "List registered users and request counts",
+        "description": "Endpoint totals include sign-ins, health checks and failed requests. User totals show calls counted toward each account’s allowance.",
+        "security": [{"sessionCookie":[]}],
+        "responses": {
+          "200": {
+            "description": "Server-side totals for all API operations and registered accounts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["users","endpoints"],
+                  "properties": {
+                    "users": {"type":"array","items":{"$ref":"#/components/schemas/DashboardUser"}},
+                    "endpoints": {"type":"array","items":{"$ref":"#/components/schemas/EndpointStat"}}
+                  }
+                },
+                "example": {
+                  "users": [
+                    {
+                      "id": "d9428888-122b-4a7e-a5e5-448a7e44e7a1",
+                      "email": "user@example.com",
+                      "role": "user",
+                      "createdAt": "2026-11-20T18:10:00.000Z",
+                      "requests": 4
+                    }
+                  ],
+                  "endpoints": [{"method":"POST","endpoint":"/v1/classify","requests":4}]
+                }
+              }
+            }
+          },
+          "400": {"$ref":"#/components/responses/InvalidInput"},
+          "401": {"$ref":"#/components/responses/SignInRequired"},
+          "403": {
+            "description": "The request origin or role is forbidden.",
+            "content": {
+              "application/json": {
+                "schema": {"$ref":"#/components/schemas/Error"},
+                "examples": {"origin":{"value":{"error":"This request is not allowed."}},"role":{"value":{"error":"Administrator access is required."}}}
+              }
+            }
+          },
+          "413": {"$ref":"#/components/responses/TooLarge"},
+          "415": {"$ref":"#/components/responses/UnsupportedMedia"},
+          "503": {"$ref":"#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/inbound": {
+      "post": {
+        "operationId": "receiveEmail",
+        "tags": ["Resend"],
+        "summary": "Receive a signed Resend webhook",
+        "description": "Resend signs the exact request bytes and supplies all three Svix headers. To try the classifier manually, use `POST /v1/classify`. Bodies are limited to 256 KB and must be uncompressed. Valid unrelated events are acknowledged and ignored.",
+        "security": [{"resendSignature":[]}],
+        "parameters": [
+          {"name":"svix-id","in":"header","required":true,"description":"Provider event identifier.","schema":{"type":"string"}},
+          {
+            "name": "svix-timestamp",
+            "in": "header",
+            "required": true,
+            "description": "Provider signing time in Unix seconds.",
+            "schema": {"type":"string"}
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref":"#/components/schemas/DeliveryEvent"},
+              "example": {
+                "type": "email.received",
+                "created_at": "2026-11-20T18:10:00.000Z",
+                "data": {
+                  "email_id": "8b7d3f5e-0a57-4ef1-9170-d36f79c26300",
+                  "created_at": "2026-11-20T18:10:00.000Z",
+                  "received_for": ["priority@ionooambea.resend.app"]
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Delivery queued, duplicate acknowledged, or unrelated event ignored.",
+            "content": {"text/plain":{"schema":{"type":"string","example":"OK"}}}
+          },
+          "400": {
+            "description": "The signed delivery metadata is invalid, or the raw body is malformed.",
+            "content": {
+              "application/json": {
+                "schema": {"$ref":"#/components/schemas/Error"},
+                "examples": {"metadata":{"value":{"error":"The webhook delivery metadata is invalid."}},"json":{"value":{"error":"Invalid request."}}}
+              }
+            }
+          },
+          "401": {
+            "description": "Signature verification or timestamp validation failed.",
+            "content": {
+              "application/json": {
+                "schema": {"$ref":"#/components/schemas/Error"},
+                "examples": {"signature":{"value":{"error":"The webhook signature or timestamp is invalid."}}}
+              }
+            }
+          },
+          "413": {"$ref":"#/components/responses/TooLarge"},
+          "415": {"$ref":"#/components/responses/UnsupportedMedia"},
+          "500": {"$ref":"#/components/responses/InternalError"},
+          "503": {
+            "description": "Receiving is unconfigured or the delivery could not be saved.",
+            "content": {
+              "application/json": {
+                "schema": {"$ref":"#/components/schemas/Error"},
+                "examples": {
+                  "configuration": {"value":{"error":"Incoming email receiving is not configured."}},
+                  "storage": {"value":{"error":"The email delivery could not be saved. Please retry."}}
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/classifications/{id}": {
+      "parameters": [{"in":"path","name":"id","required":true,"schema":{"type":"string","format":"uuid"}}],
+      "put": {
+        "tags": ["Classification"],
+        "summary": "Update a saved classification tier",
+        "security": [{"sessionCookie":[]}],
+        "requestBody": {"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/TierUpdate"}}}},
+        "responses": {
+          "200": {
+            "description": "Saved classification after updating its tier.",
+            "content": {
+              "application/json": {
+                "schema": {"$ref":"#/components/schemas/HistoryEntry"},
+                "example": {
+                  "id": "d9428888-122b-4a7e-a5e5-448a7e44e7a1",
+                  "tier": "Urgent",
+                  "score": 72,
+                  "model": "jev-1.14.0",
+                  "createdAt": "2026-11-20T18:10:00.000Z"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON, invalid UUID or invalid tier.",
+            "content": {
+              "application/json": {
+                "schema": {"$ref":"#/components/schemas/Error"},
+                "examples": {"invalid":{"value":{"error":"Invalid request."}},"tier":{"value":{"error":"Choose Emergency, Urgent, or Routine."}}}
+              }
+            }
+          },
+          "401": {"$ref":"#/components/responses/SignInRequired"},
+          "403": {"$ref":"#/components/responses/Forbidden"},
+          "404": {
+            "description": "The classification is missing or was deleted.",
+            "content": {
+              "application/json": {"schema":{"$ref":"#/components/schemas/Error"},"examples":{"missing":{"value":{"error":"Classification not found."}}}}
+            }
+          },
+          "413": {"$ref":"#/components/responses/TooLarge"},
+          "415": {"$ref":"#/components/responses/UnsupportedMedia"},
+          "503": {"$ref":"#/components/responses/Unavailable"}
+        },
+        "operationId": "updateClassification"
+      },
+      "delete": {
+        "tags": ["Classification"],
+        "summary": "Delete a saved classification",
+        "description": "Soft-deletes the caller’s own result; usage audit records are preserved.",
+        "security": [{"sessionCookie":[]}],
+        "responses": {
+          "204": {"description":"Classification deleted."},
+          "400": {
+            "description": "Malformed JSON, invalid UUID or invalid tier.",
+            "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Error"},"examples":{"invalid":{"value":{"error":"Invalid request."}}}}}
+          },
+          "401": {"$ref":"#/components/responses/SignInRequired"},
+          "403": {"$ref":"#/components/responses/Forbidden"},
+          "404": {
+            "description": "The classification is missing or was deleted.",
+            "content": {
+              "application/json": {"schema":{"$ref":"#/components/schemas/Error"},"examples":{"missing":{"value":{"error":"Classification not found."}}}}
+            }
+          },
+          "413": {"$ref":"#/components/responses/TooLarge"},
+          "415": {"$ref":"#/components/responses/UnsupportedMedia"},
+          "503": {"$ref":"#/components/responses/Unavailable"}
+        },
+        "operationId": "deleteClassification"
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "sessionCookie": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "app_session",
+        "description": "Run POST /v1/auth/login in this page. The browser stores and sends the eight-hour HttpOnly cookie. On HTTPS it is Secure, SameSite=None and Partitioned. Logout revokes the server-side session."
+      },
+      "resendSignature": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "svix-signature",
+        "description": "The signature generated by Resend for this event, message ID and timestamp."
+      }
+    },
+    "requestBodies": {
+      "Credentials": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": ["email","password"],
+              "properties": {
+                "email": {"type":"string","format":"email","maxLength":254,"example":"reader@example.test"},
+                "password": {"type":"string","format":"password","minLength":3,"maxLength":256,"example":"replace-with-your-password"}
+              }
+            }
+          }
+        }
+      }
+    },
+    "responses": {
+      "SignedIn": {
+        "description": "The browser receives a session cookie for this account.",
+        "headers": {"Set-Cookie":{"schema":{"type":"string"},"description":"The HttpOnly app_session cookie."}},
+        "content": {"application/json":{"schema":{"$ref":"#/components/schemas/User"}}}
+      },
+      "InvalidInput": {
+        "description": "Malformed JSON or an invalid request.",
+        "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Error"},"examples":{"invalid":{"value":{"error":"Invalid request."}}}}}
+      },
+      "SignInRequired": {
+        "description": "A valid signed-in session is required.",
+        "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Error"},"examples":{"session":{"value":{"error":"Please sign in."}}}}}
+      },
+      "Forbidden": {
+        "description": "The origin or account is not authorized.",
+        "content": {
+          "application/json": {"schema":{"$ref":"#/components/schemas/Error"},"examples":{"forbidden":{"value":{"error":"This request is not allowed."}}}}
+        }
+      },
+      "TooLarge": {
+        "description": "The JSON body exceeds this endpoint’s size limit.",
+        "content": {
+          "application/json": {"schema":{"$ref":"#/components/schemas/Error"},"examples":{"size":{"value":{"error":"The request body exceeds the allowed size."}}}}
+        }
+      },
+      "Unavailable": {
+        "description": "A storage operation or session lookup failed.",
+        "content": {
+          "application/json": {"schema":{"$ref":"#/components/schemas/Error"},"examples":{"storage":{"value":{"error":"The service is temporarily unavailable."}}}}
+        }
+      },
+      "UnsupportedMedia": {
+        "description": "Unsupported content type, encoding or character set.",
+        "content": {
+          "application/json": {
+            "schema": {"$ref":"#/components/schemas/Error"},
+            "examples": {"encoding":{"value":{"error":"Use a supported JSON content type and encoding."}}}
+          }
+        }
+      },
+      "InternalError": {
+        "description": "An unexpected error occurred. Internal diagnostics are omitted.",
+        "content": {
+          "application/json": {"schema":{"$ref":"#/components/schemas/Error"},"examples":{"internal":{"value":{"error":"An unexpected server error occurred."}}}}
+        }
+      },
+      "EndpointNotFound": {
+        "description": "Unknown API path or unsupported method.",
+        "content": {
+          "application/json": {"schema":{"$ref":"#/components/schemas/Error"},"examples":{"missing":{"value":{"error":"API endpoint not found."}}}}
+        }
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "required": ["error"],
+        "properties": {"error":{"type":"string"},"receipt":{"$ref":"#/components/schemas/OutcomeReceipt"}},
+        "additionalProperties": false
+      },
+      "Inbox": {
+        "type": "object",
+        "required": ["cards","routineCount","processing","reviewAvailable"],
+        "properties": {
+          "cards": {"type":"array","items":{"$ref":"#/components/schemas/PriorityCard"}},
+          "routineCount": {"type":"integer","minimum":0},
+          "routineMessages": {"type":"array","description":"Included when include=routine.","items":{"$ref":"#/components/schemas/RoutineMessage"}},
+          "processing": {
+            "type": "object",
+            "required": ["pending","failed"],
+            "properties": {"pending":{"type":"integer","minimum":0},"failed":{"type":"integer","minimum":0}}
+          },
+          "reviewAvailable": {"type":"boolean"},
+          "receivingAddress": {"type":"string","format":"email","description":"Present when Resend receiving is active."}
+        }
+      },
+      "PriorityCard": {
+        "type": "object",
+        "required": ["id","tier","subject","receivedAt"],
+        "properties": {
+          "id": {"type":"string"},
+          "tier": {"type":"string","enum":["Emergency","Urgent"]},
+          "subject": {"type":"string"},
+          "preview": {"type":"string"},
+          "receivedAt": {"type":"string","format":"date-time"}
+        }
+      },
+      "RoutineMessage": {
+        "type": "object",
+        "required": ["id","subject","receivedAt"],
+        "properties": {"id":{"type":"string"},"subject":{"type":"string","nullable":true},"receivedAt":{"type":"string","format":"date-time"}}
+      },
+      "User": {
+        "type": "object",
+        "required": ["id","email","role"],
+        "properties": {"id":{"type":"string","format":"uuid"},"email":{"type":"string","format":"email"},"role":{"type":"string","enum":["user","admin"]}}
+      },
+      "DashboardUser": {
+        "allOf": [
+          {"$ref":"#/components/schemas/User"},
+          {
+            "type": "object",
+            "required": ["createdAt","requests"],
+            "properties": {"createdAt":{"type":"string","format":"date-time"},"requests":{"type":"integer","minimum":0}}
+          }
+        ]
+      },
+      "Decision": {
+        "type": "object",
+        "required": ["id","tier","score","model"],
+        "properties": {
+          "id": {"type":"string","format":"uuid"},
+          "tier": {"type":"string","enum":["Emergency","Urgent","Routine"]},
+          "score": {"type":"integer","minimum":0,"maximum":100},
+          "model": {"type":"string","example":"jev-1.14.0"}
+        }
+      },
+      "Classification": {
+        "allOf": [
+          {"$ref":"#/components/schemas/Decision"},
+          {
+            "type": "object",
+            "required": ["provider","durationMs","receipt"],
+            "properties": {
+              "provider": {"type":"string","enum":["Jev"]},
+              "durationMs": {"type":"integer","minimum":0},
+              "receipt": {"$ref":"#/components/schemas/DemoReceipt"}
+            }
+          }
+        ]
+      },
+      "DemoReceipt": {
+        "type": "object",
+        "required": ["inference","signature"],
+        "properties": {"signature":{"type":"string","minLength":43,"maxLength":43},"inference":{"$ref":"#/components/schemas/SuccessfulInference"}}
+      },
+      "HistoryEntry": {
+        "allOf": [
+          {"$ref":"#/components/schemas/Decision"},
+          {"type":"object","required":["createdAt"],"properties":{"createdAt":{"type":"string","format":"date-time"}}}
+        ]
+      },
+      "Usage": {
+        "type": "object",
+        "required": ["requests","successful","lastRequest","netlifyCreditBalance","freeLimit","remainingFreeCalls","limitExceeded","warning"],
+        "properties": {
+          "requests": {"type":"integer","minimum":0},
+          "successful": {"type":"integer","minimum":0},
+          "lastRequest": {"type":"string","format":"date-time","nullable":true},
+          "netlifyCreditBalance": {
+            "type": "object",
+            "nullable": true,
+            "required": ["remaining","checkedAt"],
+            "properties": {"remaining":{"type":"string","example":"17.625"},"checkedAt":{"type":"string","format":"date-time"}}
+          },
+          "freeLimit": {"type":"integer","enum":[20]},
+          "remainingFreeCalls": {"type":"integer","minimum":0,"maximum":20},
+          "limitExceeded": {"type":"boolean"},
+          "warning": {"type":"string","nullable":true}
+        }
+      },
+      "DeliveryEvent": {
+        "type": "object",
+        "required": ["type","data"],
+        "properties": {
+          "type": {"type":"string","enum":["email.received"]},
+          "data": {
+            "type": "object",
+            "required": ["email_id","created_at","received_for"],
+            "properties": {
+              "email_id": {"type":"string","format":"uuid"},
+              "created_at": {"type":"string","format":"date-time"},
+              "received_for": {"type":"array","items":{"type":"string","format":"email"}}
+            }
+          }
+        }
+      },
+      "SuccessfulInference": {
+        "type": "object",
+        "required": ["id","userId","createdAt","durationMs","model","probabilities","inputTokens","outputTokens"],
+        "properties": {
+          "id": {"type":"string","format":"uuid"},
+          "userId": {"type":"string","format":"uuid"},
+          "createdAt": {"type":"string","format":"date-time"},
+          "durationMs": {"type":"integer","minimum":0},
+          "model": {"type":"string","example":"jev-1.14.0"},
+          "probabilities": {
+            "type": "object",
+            "required": ["Emergency","Urgent","Routine"],
+            "properties": {
+              "Emergency": {"type":"number","minimum":0,"maximum":1},
+              "Urgent": {"type":"number","minimum":0,"maximum":1},
+              "Routine": {"type":"number","minimum":0,"maximum":1}
+            }
+          },
+          "inputTokens": {"type":"integer","nullable":true},
+          "outputTokens": {"type":"integer","nullable":true},
+          "usageVersion": {"type":"integer","enum":[2]},
+          "endpoint": {"type":"string","enum":["/v1/demo/inference","/v1/classify"]},
+          "status": {"type":"integer","enum":[200]}
+        }
+      },
+      "FailedAttempt": {
+        "type": "object",
+        "required": ["id","userId","createdAt","durationMs","usageVersion","endpoint","status"],
+        "properties": {
+          "id": {"type":"string","format":"uuid"},
+          "userId": {"type":"string","format":"uuid"},
+          "createdAt": {"type":"string","format":"date-time"},
+          "durationMs": {"type":"integer","minimum":0},
+          "usageVersion": {"type":"integer","enum":[2]},
+          "endpoint": {"type":"string","enum":["/v1/demo/inference","/v1/classify"]},
+          "status": {"type":"integer","enum":[400,502,503]}
+        }
+      },
+      "OutcomeReceipt": {
+        "type": "object",
+        "required": ["inference","signature"],
+        "properties": {
+          "inference": {"oneOf":[{"$ref":"#/components/schemas/SuccessfulInference"},{"$ref":"#/components/schemas/FailedAttempt"}]},
+          "signature": {"type":"string","minLength":43,"maxLength":43}
+        }
+      },
+      "EndpointStat": {
+        "type": "object",
+        "required": ["method","endpoint","requests"],
+        "properties": {
+          "method": {"type":"string","enum":["GET","POST","PUT","PATCH","DELETE"]},
+          "endpoint": {"type":"string"},
+          "requests": {"type":"integer","minimum":0}
+        }
+      },
+      "TierUpdate": {
+        "type": "object",
+        "required": ["tier"],
+        "properties": {"tier":{"type":"string","enum":["Emergency","Urgent","Routine"]}},
+        "example": {"tier":"Urgent"}
+      }
+    }
+  }
+}

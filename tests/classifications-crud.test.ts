@@ -33,12 +33,16 @@ test('PUT and DELETE /v1/classifications/:id enforce ownership, validate inputs,
   });
 
   const database = await createTestStore();
-  t.after(() => database.pool.end());
   const inbox = await PublicPriorityInbox.open(database);
   const portal = await PortalApi.open(database, undefined, testEnv);
   const server = createPublicInboxApi(inbox, portal).listen(0, '127.0.0.1');
   await new Promise<void>(resolve => server.once('listening', resolve));
-  t.after(() => { server.closeAllConnections(); server.close(); });
+  t.after(async () => {
+    server.closeAllConnections(); server.close();
+    await portal.close();
+    await portal.endpointStats.flush();
+    await database.pool.end();
+  });
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
 
   const call = (path: string, method = 'GET', body?: unknown, cookie = '', extraHeaders: Record<string, string> = {}) =>
@@ -122,10 +126,15 @@ test('PUT and DELETE /v1/classifications/:id enforce ownership, validate inputs,
   const afterReplay = await (await call('/classifications', 'GET', undefined, ownerCookie)).json() as { results: PortalHistory[] };
   assert.deepEqual(afterReplay.results, []);
 
-  // Usage audit record remains intact: 15 counted functional requests and 1 successful classification.
+  // Repeated persistence acknowledgements are free. The inference and functional CRUD requests count.
   const usage = await (await call('/usage/me', 'GET', undefined, ownerCookie)).json() as PortalUsage;
-  assert.equal(usage.requests, 15);
+  assert.equal(usage.requests, 13);
   assert.equal(usage.successful, 1);
+  const { rows: mutationTotals } = await database.pool.query(
+    `SELECT method, requests FROM api_user_endpoint_stats
+     WHERE user_id=$1 AND endpoint='/v1/classifications/:id' ORDER BY method`, [receipt.inference.userId],
+  );
+  assert.deepEqual(mutationTotals, [{ method: 'DELETE', requests: 4 }, { method: 'PUT', requests: 5 }]);
 
   // Global CRUD traffic includes both denied requests per method. Denials do not spend the user's allowance.
   const dashboard = await (await call('/admin/dashboard', 'GET', undefined, adminCookie)).json() as PortalDashboard;

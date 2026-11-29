@@ -1,8 +1,10 @@
 // Browser reads and signed provider deliveries share the public inbox service.
 import express from 'express';
+import { apiErrorText } from '../../locales/apiErrors.js';
 import type { PublicPriorityInbox } from '../application/PublicPriorityInbox.js';
 import type { PortalApi } from '../application/PortalApi.js';
 import { mountApiDocumentation } from './ApiDocumentation.js';
+import { ApiErrors } from './ApiErrors.js';
 
 export function createPublicInboxApi(inbox: PublicPriorityInbox, portal?: PortalApi) {
   const app = express();
@@ -18,11 +20,11 @@ export function createPublicInboxApi(inbox: PublicPriorityInbox, portal?: Portal
   app.get('/v1/health', (_request, response) => response.json({ status: 'ok', storage: 'postgresql' }));
   app.get('/v1/priority', async (request, response) => {
     try { response.json(await inbox.snapshot(request.query.include === 'routine')); }
-    catch { response.sendStatus(503); }
+    catch { ApiErrors.send(response, 503, apiErrorText.inboxUnavailable); }
   });
   app.post('/v1/inbound', express.raw({ type: 'application/json', limit: '256kb', inflate: false }), async (request, response) => {
-    if (!inbox.receiving) { response.sendStatus(503); return; }
-    if (!Buffer.isBuffer(request.body)) { response.sendStatus(415); return; }
+    if (!inbox.receiving) { ApiErrors.send(response, 503, apiErrorText.receivingUnavailable); return; }
+    if (!Buffer.isBuffer(request.body)) { ApiErrors.send(response, 415, apiErrorText.unsupportedMedia); return; }
     const event = inbox.receiving.verify(request.body, {
       id: request.get('svix-id') ?? '',
       timestamp: request.get('svix-timestamp') ?? '',
@@ -31,10 +33,14 @@ export function createPublicInboxApi(inbox: PublicPriorityInbox, portal?: Portal
     if (event.delivery) {
       // Resend retries on 503. Acknowledge only after the durable insert (or deduplication).
       try { await inbox.acceptDelivery(event.delivery.id, event.delivery.receivedAt); }
-      catch { response.sendStatus(503); return; }
+      catch { ApiErrors.send(response, 503, apiErrorText.deliveryUnavailable); return; }
     }
-    response.sendStatus(event.status);
+    if (event.status === 200) response.sendStatus(200);
+    else ApiErrors.send(response, event.status, event.status === 401 ? apiErrorText.invalidSignature : apiErrorText.invalidDelivery);
   });
+  app.use(ApiErrors.handler(500));
   if (portal) app.use('/v1', portal.router);
+  app.use(ApiErrors.notFound);
+  app.use(ApiErrors.handler(500));
   return app;
 }

@@ -20,12 +20,10 @@ test('readClassificationUpdate accepts valid tiers and strips unrelated fields',
 
 test('EndpointStatsTracker includes PUT and DELETE /v1/classifications/:id in catalog and normalizes IDs', async t => {
   const counts = new Map<string, number>();
-  const userCounts = new Map<string, number>();
   const tracker = new EndpointStatsTracker({
-    async recordEndpointHit(method: string, endpoint: string, userId?: string) {
+    async recordEndpointHit(method: string, endpoint: string) {
       const key = `${method} ${endpoint}`;
       counts.set(key, (counts.get(key) ?? 0) + 1);
-      if (userId) userCounts.set(userId, (userCounts.get(userId) ?? 0) + 1);
     },
   });
 
@@ -71,6 +69,4 @@ test('EndpointStatsTracker includes PUT and DELETE /v1/classifications/:id in ca
   await tracker.flush();
   assert.equal(counts.get('PUT /v1/classifications/:id'), 4);
   assert.equal(counts.get('DELETE /v1/classifications/:id'), 2);
-  assert.equal(userCounts.get('owner'), 3);
-  assert.equal(userCounts.get('other'), undefined);
 });

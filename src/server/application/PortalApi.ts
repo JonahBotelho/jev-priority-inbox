@@ -1,17 +1,20 @@
 // Authenticated portal routes share the inbox's Neon database and server-side Jev adapter.
-import express, { Router, type ErrorRequestHandler, type NextFunction, type Request, type Response } from 'express';
+import express, { Router, type NextFunction, type Request, type Response } from 'express';
+import { randomUUID } from 'node:crypto';
 import { en } from '../../locales/en.js';
+import { apiErrorText } from '../../locales/apiErrors.js';
 import { portalText as labels } from '../../locales/portal.js';
 import { jevModel, readClassificationInput } from '../../shared/jev.js';
-import { readClassificationUpdate, type PortalUser } from '../../shared/portal.js';
+import { buildUsageQuota, readClassificationUpdate, type DemoAttempt, type PortalRole } from '../../shared/portal.js';
 import type { Classifier } from '../adapters/Providers.js';
 import { TypeSafeJev } from '../adapters/TypeSafeJev.js';
 import { PriorityPolicy } from '../../shared/PriorityPolicy.js';
 import type { PostgresInbox } from '../infrastructure/PostgresInbox.js';
-import { PostgresPortal } from '../infrastructure/PostgresPortal.js';
+import { PostgresPortal, type ClassificationChange } from '../infrastructure/PostgresPortal.js';
 import { PortalAuth } from './PortalAuth.js';
 import { BrowserDemoApi } from './BrowserDemoApi.js';
 import { EndpointStatsTracker } from './EndpointStatsTracker.js';
+import { ApiErrors } from '../http/ApiErrors.js';
 
 const productionApi = 'https://jev-priority-inbox-api.onrender.com';
 const productionClient = 'https://jev-priority-inbox-client.onrender.com';
@@ -26,43 +29,53 @@ export class PortalApi {
   private resetAttemptsAt = 0;
 
   private constructor(private readonly store: PostgresPortal, private readonly auth: PortalAuth,
-    private readonly adminEmail: string, private readonly origins: Set<string>, demo: BrowserDemoApi, private readonly classifier?: Classifier) {
+    private readonly adminEmail: string, private readonly origins: Set<string>, private readonly demo: BrowserDemoApi, private readonly classifier?: Classifier) {
     this.endpointStats = new EndpointStatsTracker(store);
+    const requireUser = this.authenticateWithUsage('read');
+    const requireCountedUser = this.authenticateWithUsage('count');
     this.router.use(this.endpointStats.track('/v1'));
     this.router.use(paths, this.browserAccess, express.json({ limit: '128kb' }));
     this.router.post('/auth/register', this.register);
     this.router.post('/auth/login', this.login);
     this.router.post('/auth/logout', this.logout);
-    this.router.get('/auth/me', this.requireUser, (_req, res) => res.json(res.locals.user));
-    this.router.post('/classify', this.requireUser, this.classify);
-    this.router.post('/demo/inference', this.requireUser, demo.infer);
-    this.router.post('/demo/receipts', this.requireUser, demo.record);
-    this.router.get('/usage/me', this.requireUser, async (_req, res) => {
-      await this.endpointStats.flushUser(res.locals.user.id);
+    this.router.get('/auth/me', requireUser, (_req, res) => {
+      this.setUsageHeaders(res, res.locals.apiRequests);
+      res.json(res.locals.user);
+    });
+    this.router.post('/classify', requireUser, this.classify);
+    this.router.post('/demo/inference', requireUser, demo.infer);
+    this.router.post('/demo/receipts', requireUser, demo.record);
+    this.router.get('/usage/me', requireUser, async (_req, res) => {
       const summary = await store.usage(res.locals.user.id);
-      res.locals.apiRequests = summary.requests;
+      this.setUsageHeaders(res, summary.requests);
       res.json(summary);
     });
-    this.router.get('/classifications', this.requireUser, async (_req, res) => res.json({ results: await store.history(res.locals.user.id) }));
-    this.router.put('/classifications/:id', this.requireUser, this.updateClassification);
-    this.router.delete('/classifications/:id', this.requireUser, this.deleteClassification);
-    this.router.get('/admin/dashboard', this.requireUser, async (_req, res) => {
+    this.router.get('/classifications', requireCountedUser, async (_req, res) => res.json({ results: await store.history(res.locals.user.id) }));
+    this.router.put('/classifications/:id', requireUser, this.changeClassification);
+    this.router.delete('/classifications/:id', requireUser, this.changeClassification);
+    this.router.get('/admin/dashboard', requireUser, async (_req, res) => {
+      this.setUsageHeaders(res, res.locals.apiRequests);
       if (res.locals.user.role !== 'admin') { res.status(403).json({ error: labels.adminRequired }); return; }
       await this.endpointStats.flush();
       const { users, endpoints } = await store.dashboard();
       res.json({ users, endpoints: this.endpointStats.mergeWithCatalog(endpoints) });
     });
-    this.router.use(this.onError);
-    this.legacyManagement.all('/admin/users/:id', this.requireUser);
+    this.router.use(ApiErrors.handler(503));
+    this.legacyManagement.all('/admin/users/:id', requireUser);
     this.legacyManagement.patch('/admin/users/:id', async (req, res) => {
       const role = req.body?.role;
-      if (res.locals.user.role !== 'admin') { res.status(403).json({ error: labels.adminRequired }); return; }
-      if (role !== 'user' && role !== 'admin') { res.status(400).json({ error: en.invalid }); return; }
-      res.sendStatus(await store.manageUser(res.locals.user.id, String(req.params.id), role));
+      if (res.locals.user.role !== 'admin') {
+        this.setUsageHeaders(res, res.locals.apiRequests);
+        res.status(403).json({ error: labels.adminRequired }); return;
+      }
+      if (role !== 'user' && role !== 'admin') {
+        await this.recordUsage(req, res);
+        res.status(400).json({ error: en.invalid }); return;
+      }
+      await this.manageUser(req, res, role);
     });
-    this.legacyManagement.delete('/admin/users/:id', async (req, res) =>
-      res.sendStatus(await store.manageUser(res.locals.user.id, String(req.params.id), 'delete')));
-    this.legacyManagement.use(this.onError);
+    this.legacyManagement.delete('/admin/users/:id', (req, res) => this.manageUser(req, res, 'delete'));
+    this.legacyManagement.use(ApiErrors.handler(503));
   }
 
   static async open(database: PostgresInbox, classifier?: Classifier, env: NodeJS.ProcessEnv = process.env): Promise<PortalApi> {
@@ -87,6 +100,10 @@ export class PortalApi {
     const portal = new PortalApi(store, auth, adminEmail, origins, demo, classifier);
     if (adminEmail && env.INITIAL_ADMIN_PASSWORD) await portal.bootstrapAdmin(env.INITIAL_ADMIN_PASSWORD);
     return portal;
+  }
+
+  close(): Promise<void> {
+    return this.demo.retry.close();
   }
 
   private async bootstrapAdmin(password: string): Promise<void> {
@@ -164,16 +181,22 @@ export class PortalApi {
     return count <= 10;
   }
 
-  private requireUser = async (req: Request, res: Response, next: NextFunction) => {
-    const started = performance.now();
-    const claims = this.auth.claims(req);
-    const session = claims && await this.store.sessionUser(claims.sessionId, claims.userId);
-    res.append('Server-Timing', `session;dur=${(performance.now() - started).toFixed(1)}`);
-    if (!session) { res.status(401).json({ error: en.unauthorized }); return; }
-    res.locals.user = session.user;
-    res.locals.apiRequests = session.apiRequests;
-    next();
-  };
+  private authenticateWithUsage(usage: 'read' | 'count') {
+    return async (req: Request, res: Response, next: NextFunction) => {
+      const started = performance.now();
+      const claims = this.auth.claims(req);
+      // Express also dispatches HEAD to GET routes. Those header-only requests are free.
+      const operation = usage === 'count' && req.method !== 'HEAD'
+        ? { method: req.method, endpoint: '/v1' + req.route.path } : undefined;
+      const session = claims && await this.store.authenticateSession(claims.sessionId, claims.userId, operation);
+      res.append('Server-Timing', `session;dur=${(performance.now() - started).toFixed(1)}`);
+      if (!session) { res.status(401).json({ error: en.unauthorized }); return; }
+      res.locals.user = session.user;
+      res.locals.apiRequests = session.apiRequests;
+      if (usage === 'count') this.setUsageHeaders(res, session.apiRequests);
+      next();
+    };
+  }
 
   private logout = async (req: Request, res: Response) => {
     const claims = this.auth.claims(req);
@@ -181,54 +204,75 @@ export class PortalApi {
     this.auth.clearCookie(res); res.sendStatus(204);
   };
 
+  private async recordUsage(req: Request, res: Response): Promise<void> {
+    const total = await this.store.recordUserRequest(res.locals.user.id, req.method, '/v1' + req.route.path);
+    this.setUsageHeaders(res, total);
+  }
+
+  private setUsageHeaders(res: Response, requests: number): void {
+    const quota = buildUsageQuota(requests);
+    res.set({
+      'X-API-Usage-Count': String(quota.requests),
+      'X-API-Free-Limit': String(quota.freeLimit),
+      'X-API-Limit-Exceeded': String(quota.limitExceeded),
+    });
+  }
+
   private classify = async (req: Request, res: Response) => {
-    const user = res.locals.user as PortalUser;
-    const input = readClassificationInput(req.body, new Date().toISOString());
-    if (!input) { res.status(400).json({ error: en.invalidClassification }); return; }
     const started = Date.now();
-    // Persist the caller's attempt before contacting the billable provider.
-    const id = await this.store.startRequest(user.id);
-    if (!this.classifier) {
-      await this.store.finishRequest(id, 503, Date.now() - started);
-      res.status(503).json({ error: en.classifierNotConfigured }); return;
-    }
+    const attempt: DemoAttempt = { id: randomUUID(), userId: res.locals.user.id, createdAt: new Date().toISOString(),
+      durationMs: 0, endpoint: '/v1/classify', usageVersion: 2 };
+    const input = readClassificationInput(req.body, attempt.createdAt);
+    let status = input ? 503 : 400;
+    let error = input ? en.classifierNotConfigured : en.invalidClassification;
+    let probabilities;
     let decision;
-    try { decision = new PriorityPolicy().decide(await this.classifier.classify(input, AbortSignal.timeout(10000))); }
-    catch {
-      await this.store.finishRequest(id, 502, Date.now() - started);
-      res.status(502).json({ error: labels.providerError }); return;
+    if (input && this.classifier) {
+      try {
+        probabilities = await this.classifier.classify(input, AbortSignal.timeout(10000));
+        decision = new PriorityPolicy().decide(probabilities);
+        status = 200;
+      } catch { probabilities = undefined; status = 502; error = labels.providerError; }
     }
-    const durationMs = Date.now() - started;
-    const result = { tier: decision.tier, score: Math.round(decision.score), model: jevModel };
-    await this.store.finishRequest(id, 200, durationMs, result);
-    res.json({ id, ...result, provider: 'Jev', durationMs });
+    attempt.durationMs = Date.now() - started;
+    const outcome = probabilities ? { ...attempt, probabilities, model: jevModel, inputTokens: null, outputTokens: null } : attempt;
+    const receipt = this.demo.receipt(outcome, status);
+    if (decision) {
+      res.json({ id: attempt.id, tier: decision.tier, score: Math.round(decision.score), model: jevModel,
+        provider: 'Jev', durationMs: attempt.durationMs, receipt });
+    } else {
+      res.status(status).json({ error, receipt });
+    }
+    this.demo.retry.enqueue(receipt.inference, status);
   };
 
-  private updateClassification = async (req: Request, res: Response) => {
+  private changeClassification = async (req: Request, res: Response) => {
     const id = String(req.params.id);
-    if (!uuidPattern.test(id)) { res.status(400).json({ error: en.invalid }); return; }
-    const update = readClassificationUpdate(req.body);
-    if (!update) { res.status(400).json({ error: labels.invalidClassificationUpdate }); return; }
-    const result = await this.store.updateClassification(res.locals.user.id, id, update);
-    if (result.status !== 200) {
-      res.status(result.status).json({ error: result.status === 404 ? labels.classificationNotFound : en.forbidden });
+    const validId = uuidPattern.test(id);
+    const update = req.method === 'PUT' ? readClassificationUpdate(req.body) : undefined;
+    const change: ClassificationChange | undefined = req.method === 'DELETE'
+      ? { method: 'DELETE' }
+      : update && { method: 'PUT', tier: update.tier };
+    if (!validId || !change) {
+      await this.recordUsage(req, res);
+      res.status(400).json({ error: validId ? labels.invalidClassificationUpdate : en.invalid });
       return;
     }
-    res.json(result.record);
+    const result = await this.store.changeClassification(res.locals.user.id, id, change);
+    this.setUsageHeaders(res, result.status === 403 ? res.locals.apiRequests : result.requests);
+    switch (result.status) {
+      case 403: res.status(403).json({ error: en.forbidden }); break;
+      case 404: res.status(404).json({ error: labels.classificationNotFound }); break;
+      case 204: res.sendStatus(204); break;
+      case 200: res.json(result.record); break;
+    }
   };
 
-  private deleteClassification = async (req: Request, res: Response) => {
-    const id = String(req.params.id);
-    if (!uuidPattern.test(id)) { res.status(400).json({ error: en.invalid }); return; }
-    const status = await this.store.deleteClassification(res.locals.user.id, id);
-    if (status === 404) { res.status(404).json({ error: labels.classificationNotFound }); return; }
-    if (status === 403) { res.status(403).json({ error: en.forbidden }); return; }
-    res.sendStatus(204);
-  };
-
-  private onError: ErrorRequestHandler = (err, _req, res, next) => {
-    if (res.headersSent) { next(err); return; }
-    const status = err.status === 400 || err.status === 413 ? err.status : 503;
-    res.status(status).json({ error: status === 503 ? en.unavailable : en.invalid });
-  };
+  private async manageUser(req: Request, res: Response, action: PortalRole | 'delete'): Promise<void> {
+    const result = await this.store.manageUser(res.locals.user.id, String(req.params.id), action);
+    this.setUsageHeaders(res, result.status === 403 ? res.locals.apiRequests : result.requests);
+    if (result.status === 204) { res.sendStatus(204); return; }
+    const errors = { 403: en.forbidden, 404: apiErrorText.accountNotFound, 409: apiErrorText.accountConflict };
+    ApiErrors.send(res, result.status, errors[result.status]);
+  }
 }

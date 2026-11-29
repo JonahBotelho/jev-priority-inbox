@@ -26,6 +26,9 @@ export interface DemoAttempt {
   userId: string;
   createdAt: string;
   durationMs: number;
+  usageVersion?: 2;
+  endpoint?: '/v1/demo/inference' | '/v1/classify';
+  status?: number;
 }
 export interface DemoInference extends DemoAttempt {
   model: string;
@@ -34,6 +37,7 @@ export interface DemoInference extends DemoAttempt {
   outputTokens: number | null;
 }
 export interface DemoReceipt { inference: DemoInference; signature: string }
+export interface ClassificationReceipt { inference: DemoAttempt | DemoInference; signature: string }
 export interface EndpointStat {
   method: string;
   endpoint: string;

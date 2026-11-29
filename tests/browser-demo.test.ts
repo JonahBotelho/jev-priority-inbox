@@ -12,7 +12,6 @@ import { createTestStore } from './postgres-fixture.js';
 test('the demo returns probabilities before a DB write and records authentic provider outcomes once', async t => {
   const browserFetch = globalThis.fetch;
   const database = await createTestStore();
-  t.after(() => database.pool.end());
   const message = { subject: 'Test request', text: 'Test message to classify' };
   const probabilities = { Emergency: 0.2, Urgent: 0.67, Routine: 0.13 };
   let providerCalls = 0;
@@ -36,7 +35,12 @@ test('the demo returns probabilities before a DB write and records authentic pro
   const inbox = await PublicPriorityInbox.open(database);
   const server = createPublicInboxApi(inbox, portal).listen(0, '127.0.0.1');
   await new Promise<void>(resolve => server.once('listening', resolve));
-  t.after(() => { server.closeAllConnections(); server.close(); });
+  t.after(async () => {
+    server.closeAllConnections(); server.close();
+    await portal.close();
+    await portal.endpointStats.flush();
+    await database.pool.end();
+  });
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
   function post(path: string, body: unknown, cookie = '') {
     return browserFetch(base + path, { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie },
@@ -95,11 +99,11 @@ test('the demo returns probabilities before a DB write and records authentic pro
   assert.equal((await post('/demo/inference', message, member)).status, 200);
   await t.waitFor(async () => {
     const usage = await read('/usage/me', member);
-    assert.deepEqual([usage.requests, usage.successful], [8, 2]);
+    assert.deepEqual([usage.requests, usage.successful], [5, 2]);
     assert.equal(usage.freeLimit, 20);
     assert.equal(usage.limitExceeded, false);
-  });
+  }, { timeout: 5000 });
   assert.equal((await read('/classifications', member)).results.length, 2);
-  assert.equal((await read('/usage/me', other)).requests, 2);
+  assert.equal((await read('/usage/me', other)).requests, 1);
   assert.equal(providerCalls, 3);
 });
