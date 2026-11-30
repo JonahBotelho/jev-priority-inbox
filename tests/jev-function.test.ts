@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { afterEach, beforeEach, test } from 'node:test';
 import classify from '../netlify/functions/jev-classify.js';
 import { JevClassifier } from '../src/server/adapters/Providers.js';
-import { jevModel } from '../src/shared/jev.js';
+import { jevModel, maxMessageLength, maxSubjectLength, readClassificationInput } from '../src/shared/jev.js';
 
 const endpoint = 'https://classify.example.test/.netlify/functions/jev-classify';
 const secret = 'only-for-tests';
@@ -19,6 +19,23 @@ afterEach(() => { process.env = originalEnv; });
 function post(body: string, token = secret): Request {
   return new Request(endpoint, { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body });
 }
+
+test('shared draft validation rejects blank text and preserves accepted length limits before trimming', () => {
+  for (const blank of ['', '   ', '\t\r\n', '\u00a0\u3000']) {
+    assert.equal(readClassificationInput({ ...message, subject: blank }), undefined);
+    assert.equal(readClassificationInput({ ...message, text: blank }), undefined);
+  }
+  assert.equal(readClassificationInput({ ...message, subject: 'x'.repeat(maxSubjectLength + 1) }), undefined);
+  assert.equal(readClassificationInput({ ...message, text: 'x'.repeat(maxMessageLength + 1) }), undefined);
+  const accepted = readClassificationInput({
+    ...message, subject: 'x'.repeat(maxSubjectLength), text: 'x'.repeat(maxMessageLength),
+  });
+  assert.equal(accepted?.subject.length, maxSubjectLength);
+  assert.equal(accepted?.text.length, maxMessageLength);
+  const trimmed = readClassificationInput({ ...message, subject: '  ' + message.subject + '  ', text: '\n' + message.text + '\n' });
+  assert.equal(trimmed?.subject, message.subject);
+  assert.equal(trimmed?.text, message.text);
+});
 
 test('missing configuration, unauthorized calls, and invalid requests make no inference', async t => {
   const outbound = t.mock.method(globalThis, 'fetch', () => { throw new Error('Unexpected inference'); });

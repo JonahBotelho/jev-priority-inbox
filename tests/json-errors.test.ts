@@ -85,8 +85,8 @@ test('unknown routes, public failures and raw webhook failures return documented
   const body = JSON.stringify(example);
   const accepted = await call('/v1/inbound', 'POST', body, signed(body));
   assert.equal(accepted.status, 200);
-  assert.match(accepted.headers.get('content-type') ?? '', /^text\/plain/);
-  assert.equal(await accepted.text(), 'OK');
+  assert.match(accepted.headers.get('content-type') ?? '', /^application\/json/);
+  assert.deepEqual(await accepted.json(), { status: 'ok' });
 
   await expectError(await call('/v1/inbound', 'POST', body, { 'Content-Type': 'application/json' }),
     401, errors.invalidSignature, 'post', '/v1/inbound');

@@ -6,6 +6,8 @@ The public inbox reads JSON under `/v1` without cookies. Resend submits signed d
 
 API errors return `application/json` with an `error` message. Authenticated classification errors may also include a signed `receipt`. Unknown API paths and unsupported methods return JSON `404`. Malformed JSON returns `400`, oversized bodies `413`, and unsupported encodings `415`. Successful `204` responses have an empty body. Both `/doc/` and `/api-docs/` serve the same OpenAPI definition and locally bundled Swagger UI.
 
+The inbound webhook acknowledges accepted, duplicate and unrelated signed events with `200` and `{"status":"ok"}`.
+
 ## GET /v1/health
 
 Returns `200` with `{"status":"ok","storage":"postgresql"}` after the API opens PostgreSQL and initializes its schema. The liveness response precedes the write to the global traffic counter.

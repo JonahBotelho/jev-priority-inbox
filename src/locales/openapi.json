@@ -3,7 +3,7 @@
   "info": {
     "title": "Jev Priority Inbox API",
     "version": "1.0.0",
-    "description": "Open an operation, select **Try it out**, then **Execute**. Start with `GET /v1/health`.\n\nTo test the classifier, run `POST /v1/auth/login` with the email and password supplied for grading. Then execute the example in `POST /v1/classify` and check `GET /v1/usage/me`. The browser sends the session cookie automatically. Use `POST /v1/auth/logout` to sign out or switch accounts.\n\nVersioned API routes use /v1. All error bodies use application/json with an error message. An unknown /v1 path or unsupported method returns 404 with {\"error\":\"API endpoint not found.\"}. Successful 204 responses have no body. The inbound webhook acknowledges delivery with plain-text OK."
+    "description": "Open an operation, select **Try it out**, then **Execute**. Start with `GET /v1/health`.\n\nTo test the classifier, run `POST /v1/auth/login` with the email and password supplied for grading. Then execute the example in `POST /v1/classify` and check `GET /v1/usage/me`. The browser sends the session cookie automatically. Use `POST /v1/auth/logout` to sign out or switch accounts.\n\nVersioned API routes use /v1. All error bodies use application/json with an error message. An unknown /v1 path or unsupported method returns 404 with {\"error\":\"API endpoint not found.\"}. Successful 204 responses have no body. The inbound webhook acknowledges delivery with JSON {\"status\":\"ok\"}."
   },
   "servers": [{"url":"/"}],
   "tags": [{"name":"Inbox"},{"name":"Accounts"},{"name":"Classification"},{"name":"Administration"},{"name":"Resend"}],
@@ -741,7 +741,7 @@
         "responses": {
           "200": {
             "description": "Delivery queued, duplicate acknowledged, or unrelated event ignored.",
-            "content": {"text/plain":{"schema":{"type":"string","example":"OK"}}}
+            "content": {"application/json":{"schema":{"type":"object","required":["status"],"properties":{"status":{"type":"string","enum":["ok"]}}},"example":{"status":"ok"}}}
           },
           "400": {
             "description": "The signed delivery metadata is invalid, or the raw body is malformed.",
