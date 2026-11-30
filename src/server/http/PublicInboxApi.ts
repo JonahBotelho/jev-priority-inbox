@@ -37,7 +37,7 @@ export function createPublicInboxApi(inbox: PublicPriorityInbox, portal?: Portal
       try { await inbox.acceptDelivery(event.delivery.id, event.delivery.receivedAt); }
       catch { ApiErrors.send(response, 503, apiErrorText.deliveryUnavailable); return; }
     }
-    if (event.status === 200) response.sendStatus(200);
+    if (event.status === 200) response.json({ status: 'ok' });
     else ApiErrors.send(response, event.status, event.status === 401 ? apiErrorText.invalidSignature : apiErrorText.invalidDelivery);
   });
   app.use(ApiErrors.handler(500));

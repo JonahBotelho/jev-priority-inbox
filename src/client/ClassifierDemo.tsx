@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { en } from '../locales/en.js';
 import { portalText as labels } from '../locales/portal.js';
-import { maxMessageLength, maxSubjectLength } from '../shared/jev.js';
+import { maxMessageLength, maxSubjectLength, readClassificationInput } from '../shared/jev.js';
 import { demoHistoryEntry, type ClassificationReceipt, type DemoReceipt, type PortalHistory } from '../shared/portal.js';
 import { historyFreshnessMs, observeDemoHistory } from './DemoHistoryRefresh.js';
 import { DemoReceipts } from './DemoReceipts.js';
@@ -134,15 +134,19 @@ export function ClassifierDemo({
   async function classify(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
+    const fields = new FormData(event.currentTarget);
+    const input = readClassificationInput({
+      subject: fields.get('subject'), text: fields.get('text'),
+    }, new Date().toISOString());
+    if (!input) { setError(en.invalidClassification); return; }
     const started = performance.now();
     lastApiUse.current = Date.now();
-    const fields = new FormData(event.currentTarget);
     setBusy(true);
     setError('');
     setResult(undefined);
     try {
       const receipt = await InboxApi.request<DemoReceipt>('/demo/inference', 'POST', {
-        subject: fields.get('subject'), text: fields.get('text'),
+        subject: input.subject, text: input.text,
       });
       if (receipt.inference.userId !== userId) { window.location.reload(); return; }
       const entry = demoHistoryEntry(receipt.inference);
