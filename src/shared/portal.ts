@@ -44,6 +44,7 @@ export interface EndpointStat {
   requests: number;
 }
 export interface PortalDashboard {
+  localModel: { calls: number; emailsSummarized: number };
   users: (PortalUser & { createdAt: string; requests: number })[];
   endpoints: EndpointStat[];
 }

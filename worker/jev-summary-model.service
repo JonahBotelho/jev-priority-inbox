@@ -1,0 +1,7 @@
+[Unit]
+Description=Local Qwen email summary model
+
+[Service]
+ExecStart=%h/.local/opt/llama.cpp-b12853/llama-b12853/llama-server --offline --host 127.0.0.1 --port 18134 --alias qwen-inbox -m %h/.local/share/jev-models/qwen2.5-1.5b-instruct-q4_k_m.gguf -t 4 -c 16384 -np 1 --log-disable
+Restart=on-failure
+RestartSec=5

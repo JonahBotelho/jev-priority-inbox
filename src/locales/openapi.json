@@ -8,6 +8,39 @@
   "servers": [{"url":"/"}],
   "tags": [{"name":"Inbox"},{"name":"Accounts"},{"name":"Classification"},{"name":"Administration"},{"name":"Resend"}],
   "paths": {
+    "/v1/summary-jobs/claim": {
+      "post": {
+        "summary": "Lease the next email for the private summary worker",
+        "security": [{"SummaryWorker":[]}],
+        "requestBody":{"content":{"application/json":{"schema":{"type":"object","properties":{"usage":{"$ref":"#/components/schemas/WorkerUsageReport"}}}}}},
+        "responses": {
+          "200": {"description":"Three-minute lease with cleaned email input.","content":{"application/json":{"schema":{"type":"object","required":["claim","subject","text"],"properties":{"claim":{"type":"string","format":"uuid"},"subject":{"type":"string"},"text":{"type":"string"}}}}}},
+          "204": {"description":"No eligible jobs."}, "401": {"description":"Worker credential required."},
+          "400":{"description":"Invalid usage report or JSON."},"413":{"description":"Body too large."},
+          "500": {"description":"Storage error."}
+        }
+      }
+    },
+    "/v1/summary-jobs/renew": {
+      "post": {
+        "summary":"Extend the current worker lease while processing long mail",
+        "security":[{"SummaryWorker":[]}],
+        "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","required":["claim"],"properties":{"claim":{"type":"string","format":"uuid"}}}}}},
+        "responses":{"204":{"description":"Lease renewed for three minutes."},"400":{"description":"Invalid claim."},"401":{"description":"Worker credential required."},"409":{"description":"Lease or job expired."},"413":{"description":"Body too large."},"500":{"description":"Storage error."}}
+      }
+    },
+    "/v1/summary-jobs/complete": {
+      "post": {
+        "summary": "Save a public summary and erase its queued input",
+        "security": [{"SummaryWorker":[]}],
+        "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","required":["claim","summary"],"properties":{"claim":{"type":"string","format":"uuid"},"summary":{"type":"string","minLength":1,"maxLength":600},"usage":{"$ref":"#/components/schemas/WorkerUsageReport"}}}}}},
+        "responses": {
+          "204":{"description":"Summary saved."}, "400":{"description":"Invalid claim or summary."},
+          "401":{"description":"Worker credential required."}, "409":{"description":"Lease expired or already completed."},
+          "413":{"description":"Body too large."}, "500":{"description":"Storage error."}
+        }
+      }
+    },
     "/v1/health": {
       "get": {
         "operationId": "getHealth",
@@ -631,9 +664,10 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": ["users","endpoints"],
+                  "required": ["users","endpoints","localModel"],
                   "properties": {
                     "users": {"type":"array","items":{"$ref":"#/components/schemas/DashboardUser"}},
+                    "localModel":{"type":"object","required":["calls","emailsSummarized"],"properties":{"calls":{"type":"integer","minimum":0},"emailsSummarized":{"type":"integer","minimum":0}}},
                     "endpoints": {"type":"array","items":{"$ref":"#/components/schemas/EndpointStat"}}
                   }
                 },
@@ -647,7 +681,8 @@
                       "requests": 4
                     }
                   ],
-                  "endpoints": [{"method":"POST","endpoint":"/v1/classify","requests":4}]
+                  "endpoints": [{"method":"POST","endpoint":"/v1/classify","requests":4}],
+                  "localModel":{"calls":4,"emailsSummarized":1}
                 }
               }
             }
@@ -819,6 +854,7 @@
   },
   "components": {
     "securitySchemes": {
+      "SummaryWorker":{"type":"http","scheme":"bearer","description":"Dedicated mini PC credential."},
       "sessionCookie": {
         "type": "apiKey",
         "in": "cookie",
@@ -904,6 +940,7 @@
       }
     },
     "schemas": {
+      "WorkerUsageReport":{"type":"object","description":"Cumulative local inference attempts for this worker and API destination.","required":["worker","calls"],"properties":{"worker":{"type":"string","format":"uuid"},"calls":{"type":"integer","minimum":0}}},
       "Error": {
         "type": "object",
         "required": ["error"],
@@ -923,6 +960,7 @@
             "properties": {"pending":{"type":"integer","minimum":0},"failed":{"type":"integer","minimum":0}}
           },
           "reviewAvailable": {"type":"boolean"},
+          "summariesPending": {"type":"boolean","description":"Present when this inbox has outstanding summary work."},
           "receivingAddress": {"type":"string","format":"email","description":"Present when Resend receiving is active."}
         }
       },
@@ -934,13 +972,14 @@
           "tier": {"type":"string","enum":["Emergency","Urgent"]},
           "subject": {"type":"string"},
           "preview": {"type":"string"},
+          "summary": {"type":"string","description":"Public summary from the mini PC, when available."},
           "receivedAt": {"type":"string","format":"date-time"}
         }
       },
       "RoutineMessage": {
         "type": "object",
         "required": ["id","subject","receivedAt"],
-        "properties": {"id":{"type":"string"},"subject":{"type":"string","nullable":true},"receivedAt":{"type":"string","format":"date-time"}}
+        "properties": {"id":{"type":"string"},"subject":{"type":"string","nullable":true},"summary":{"type":"string"},"receivedAt":{"type":"string","format":"date-time"}}
       },
       "User": {
         "type": "object",

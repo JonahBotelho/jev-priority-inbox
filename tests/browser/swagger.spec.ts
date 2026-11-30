@@ -1,5 +1,6 @@
 // Exercise Swagger's own controls and the browser-managed session against the real API.
 import { expect, test, type Page } from '@playwright/test';
+import { METHODS } from 'node:http';
 import { en } from '../../src/locales/en.js';
 import openApi from '../../src/locales/openapi.json' with { type: 'json' };
 import { apiErrorText } from '../../src/locales/apiErrors.js';
@@ -30,7 +31,9 @@ test('an instructor can sign in, classify an email and sign out from Swagger UI'
 
 test('the documentation alias loads the same operations and the API returns a JSON 404', async ({ page }) => {
   await page.goto('http://127.0.0.1:3101/api-docs/');
-  await expect(page.locator('.opblock')).toHaveCount(15);
+  const operationCount = Object.values(openApi.paths).flatMap(path => Object.keys(path))
+    .filter(key => METHODS.includes(key.toUpperCase())).length;
+  await expect(page.locator('.opblock')).toHaveCount(operationCount);
   const missing = await page.request.get('http://127.0.0.1:3101/v1/missing-resource');
   expect(missing.status()).toBe(404);
   expect(missing.headers()['content-type']).toContain('application/json');

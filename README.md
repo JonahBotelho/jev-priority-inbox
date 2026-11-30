@@ -4,6 +4,18 @@ The [public inbox](https://jev-priority-inbox-client.onrender.com/) shows Emerge
 
 The same reader displays fictional samples by default and real deliveries to `priority@ionooambea.resend.app` when Resend is configured. The address panel identifies the active source.
 
+The mini PC can add a public one-sentence summary to every newly reviewed email, including Routine mail. Jev's priority appears immediately. Open an email or the lower-priority group to read its summary when ready.
+
+## Mini PC summaries
+
+Qwen reads the full cleaned body of each reviewed email. For long messages the worker collects notes from every section, then summarizes those notes into one sentence. Jev still classifies the first 10,000 characters. Long jobs renew their lease between model calls.
+
+The Admin dashboard shows **Local model usage** below endpoint statistics. **Qwen calls** counts inference attempts from the instrumented worker, including failures and each pass over a long email. The mini PC saves its counter and reports it on job claim and completion. **Emails summarized** counts stored inbox messages with a finished summary, including older summaries. Both totals are independent of user allowances.
+
+Set the same random `SUMMARY_WORKER_SECRET` (at least 32 characters) on the Render API and in the mini PC's private `~/.config/jev-summary/worker.env`. That file also sets `SUMMARY_API_URL=https://jev-priority-inbox-api.onrender.com`. Deploy the API and frontend, then run `systemctl --user enable --now jev-summary-worker` on the mini PC. For unattended operation after logout or reboot, enable user lingering with `loginctl enable-linger "$USER"`.
+
+The [worker](worker/summary_worker.py) uses Python 3 and the [loopback llama.cpp service](worker/jev-summary-model.service) with Qwen2.5-1.5B-Instruct Q4_K_M. Install the script in `~/.local/share/jev-summary/` and both [user units](worker/) in `~/.config/systemd/user/`, then run `systemctl --user daemon-reload`. The worker claims jobs over outbound HTTPS. Completion clears the queued text. Leases last three minutes, jobs expire after 24 hours, and the API removes expired inputs on startup and every minute while running. Existing live decisions retain their original contents.
+
 ## Interactive API documentation
 
 Open [Swagger UI](https://jev-priority-inbox-api.onrender.com/doc/) or the [local docs](http://localhost:8000/doc/). Try `GET /v1/health`, then execute `POST /v1/auth/login` with your grading account. The browser keeps the session for protected requests. Both `/doc/` and `/api-docs/` use the same [OpenAPI JSON](https://jev-priority-inbox-api.onrender.com/openapi.json).

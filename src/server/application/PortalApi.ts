@@ -57,8 +57,8 @@ export class PortalApi {
       this.setUsageHeaders(res, res.locals.apiRequests);
       if (res.locals.user.role !== 'admin') { res.status(403).json({ error: labels.adminRequired }); return; }
       await this.endpointStats.flush();
-      const { users, endpoints } = await store.dashboard();
-      res.json({ users, endpoints: this.endpointStats.mergeWithCatalog(endpoints) });
+      const dashboard = await store.dashboard();
+      res.json({ ...dashboard, endpoints: this.endpointStats.mergeWithCatalog(dashboard.endpoints) });
     });
     this.router.use(ApiErrors.handler(503));
     this.legacyManagement.all('/admin/users/:id', requireUser);

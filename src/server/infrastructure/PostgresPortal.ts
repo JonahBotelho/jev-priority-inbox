@@ -194,7 +194,7 @@ export class PostgresPortal {
   }
 
   async dashboard(): Promise<PortalDashboard> {
-    const [{ rows: users }, { rows: endpoints }] = await Promise.all([
+    const [{ rows: users }, { rows: endpoints }, { rows: [localModel] }] = await Promise.all([
       this.database.pool.query<PortalDashboard['users'][number]>(`SELECT u.id,u.email,u.role,u.created_at AS "createdAt",
         COALESCE(SUM(s.requests), 0)::int AS requests FROM app_users u
         LEFT JOIN api_user_endpoint_stats s ON s.user_id=u.id AND NOT (s.method='GET' AND s.endpoint='/v1/usage/me')
@@ -202,8 +202,11 @@ export class PostgresPortal {
       this.database.pool.query<EndpointStat>(`SELECT method, endpoint, requests
         FROM api_endpoint_stats
         ORDER BY requests DESC, endpoint ASC, method ASC`),
+      this.database.pool.query<PortalDashboard['localModel']>(`SELECT
+        (SELECT COALESCE(SUM(calls),0)::float8 FROM jev_summary_worker_usage) AS calls,
+        (SELECT COUNT(*)::float8 FROM jev_priority_messages WHERE summary IS NOT NULL) AS "emailsSummarized"`),
     ]);
-    return { users, endpoints };
+    return { users, endpoints, localModel };
   }
 
   // The archived connected application also supported account management.

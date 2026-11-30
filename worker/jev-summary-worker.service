@@ -1,0 +1,13 @@
+[Unit]
+Description=Pull Jev inbox summary jobs
+Wants=jev-summary-model.service
+After=jev-summary-model.service
+
+[Service]
+EnvironmentFile=%h/.config/jev-summary/worker.env
+ExecStart=/usr/bin/python3 %h/.local/share/jev-summary/summary_worker.py
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

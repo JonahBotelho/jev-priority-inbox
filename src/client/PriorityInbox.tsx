@@ -30,6 +30,10 @@ function EmailTime({ receivedAt }: { receivedAt: string }) {
   </time>;
 }
 
+function EmailSummary({ summary }: { summary?: string }) {
+  return summary ? <p className="email-text"><strong>{labels.summary}</strong>{' '}{summary}</p> : null;
+}
+
 function EmailRow({ card }: { card: Card }) {
   return <li>
     <details className="priority-email">
@@ -42,6 +46,7 @@ function EmailRow({ card }: { card: Card }) {
         <EmailTime receivedAt={card.receivedAt} />
         <span className="email-chevron" aria-hidden="true" />
       </summary>
+      <EmailSummary summary={card.summary} />
       <p className="email-text">{card.preview || labels.noPreview}</p>
     </details>
   </li>;
@@ -60,7 +65,7 @@ function RoutineEmailList({ messages, error, onRetry }: { messages?: RoutineEmai
   if (!messages.length) return <InboxNotice text={labels.routineEmpty} />;
   return <ul className="routine-list">
     {messages.map(email => <li key={email.id}>
-      <span>{email.subject ?? labels.subjectUnavailable}</span>
+      <div>{email.subject ?? labels.subjectUnavailable}<EmailSummary summary={email.summary} /></div>
       <EmailTime receivedAt={email.receivedAt} />
     </li>)}
   </ul>;
@@ -136,7 +141,7 @@ export function PriorityInbox() {
         if (controller.signal.aborted) return;
         setInbox(snapshot);
         setLoadError(false);
-        nextRefresh = snapshot.receivingAddress ? 30000 : 0;
+        nextRefresh = snapshot.receivingAddress || snapshot.summariesPending ? 30000 : 0;
         if (snapshot.reviewAvailable && snapshot.processing.pending > 0) nextRefresh = 1500;
       } catch {
         if (!controller.signal.aborted) setLoadError(true);

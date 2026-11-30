@@ -10,6 +10,7 @@ import type { Job, PriorityQueue } from './PriorityQueue.js';
 interface InboxRow {
   cards: Card[];
   routineCount: number;
+  summariesPending: boolean;
   routineMessages: RoutineEmail[];
   pending: number;
   failed: number;
@@ -83,10 +84,12 @@ export class PostgresInbox implements PriorityQueue {
     return row && { ...row, received_at: row.received_at.toISOString() };
   }
 
-  async complete(job: Job, subject: string, probabilities: Probabilities | null, tier: Tier, score: number, text?: string): Promise<void> {
+  async complete(job: Job, subject: string, probabilities: Probabilities | null, tier: Tier, score: number,
+    text?: string, summaryInput?: string): Promise<void> {
     await this.pool.query(`UPDATE jev_priority_messages SET subject=$3, probabilities=$4, tier=$5, score=$6,
-      preview=$7, status='complete', claim_token=NULL, lease_until=NULL WHERE id=$1 AND claim_token=$2`,
-      [job.id, job.claim_token, subject, probabilities, tier, score, text === undefined ? null : MessagePreview.from(text)]);
+      preview=$7, summary_input=$8, summary_expires_at=CASE WHEN $8::text IS NOT NULL THEN now()+interval '24 hours' END,
+      status='complete', claim_token=NULL, lease_until=NULL WHERE id=$1 AND claim_token=$2`,
+      [job.id, job.claim_token, subject, probabilities, tier, score, text === undefined ? null : MessagePreview.from(text), summaryInput]);
   }
 
   async fail(job: Job, transient: boolean): Promise<void> {
@@ -121,20 +124,23 @@ export class PostgresInbox implements PriorityQueue {
   async snapshot(mailbox: string, includeRoutine = false) {
     // Read both groups and their counts from the same set of committed decisions.
     const { rows } = await this.pool.query<InboxRow>(`WITH inbox AS (
-      SELECT id, status, tier, score, received_at, subject, preview,
+      SELECT id, status, tier, score, received_at, subject, preview, summary_expires_at,
+        jsonb_strip_nulls(jsonb_build_object('summary',summary)) AS summary_field,
         (status='complete' AND NOT handled AND probabilities IS NOT NULL) AS reviewed
       FROM jev_priority_messages WHERE mailbox=$1
     ) SELECT
-      COALESCE(json_agg(json_build_object('id',id,'tier',tier,'subject',subject,'preview',preview,'receivedAt',received_at)
+      bool_or(reviewed AND summary_expires_at > now()) AS "summariesPending",
+      COALESCE(json_agg(jsonb_build_object('id',id,'tier',tier,'subject',subject,'preview',preview,'receivedAt',received_at) || summary_field
         ORDER BY (tier='Emergency') DESC,score DESC,received_at DESC,id)
         FILTER (WHERE reviewed AND tier IN ('Emergency','Urgent')), '[]') AS cards,
       count(*) FILTER (WHERE reviewed AND tier='Routine')::integer AS "routineCount",
-      COALESCE(json_agg(json_build_object('id',id,'subject',NULLIF(subject,''),'receivedAt',received_at)
+      COALESCE(json_agg(jsonb_build_object('id',id,'subject',NULLIF(subject,''),'receivedAt',received_at) || summary_field
         ORDER BY received_at DESC,id) FILTER (WHERE $2::boolean AND reviewed AND tier='Routine'), '[]') AS "routineMessages",
       count(*) FILTER (WHERE status IN ('pending','processing'))::integer AS pending,
       count(*) FILTER (WHERE status='failed')::integer AS failed FROM inbox`, [mailbox, includeRoutine]);
     const { cards, routineCount, routineMessages, pending, failed } = rows[0];
     return { cards: cards.map(withUtcArrival), routineCount, processing: { pending, failed },
+      ...(rows[0].summariesPending && { summariesPending: true }),
       ...(includeRoutine && { routineMessages: routineMessages.map(withUtcArrival) }) };
   }
 }

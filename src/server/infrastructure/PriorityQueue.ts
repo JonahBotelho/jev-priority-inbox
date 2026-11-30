@@ -12,6 +12,6 @@ export interface Job {
 
 export interface PriorityQueue {
   claim(mailbox?: string): Job | undefined | Promise<Job | undefined>;
-  complete(job: Job, subject: string, probabilities: Probabilities | null, tier: Tier, score: number, text?: string): void | Promise<void>;
+  complete(job: Job, subject: string, probabilities: Probabilities | null, tier: Tier, score: number, text?: string, summaryInput?: string): void | Promise<void>;
   fail(job: Job, transient: boolean): void | Promise<void>;
 }

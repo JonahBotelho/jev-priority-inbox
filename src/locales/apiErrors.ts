@@ -1,5 +1,6 @@
 // Public API error messages, shared with the response handlers and contract tests.
 export const apiErrorText = {
+  expiredSummaryClaim: 'The summary job is no longer assigned to this worker.',
   endpointNotFound: 'API endpoint not found.',
   internal: 'An unexpected server error occurred.',
   tooLarge: 'The request body exceeds the allowed size.',

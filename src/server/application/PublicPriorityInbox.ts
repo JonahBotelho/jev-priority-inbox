@@ -28,16 +28,18 @@ export class PublicPriorityInbox {
   private readonly arrivals = new EventEmitter();
   private deliveryVersion = 0;
 
-  private constructor(private readonly repository: PostgresInbox, classifier?: Classifier, readonly receiving?: ResendMailbox) {
-    this.mailbox = receiving ? `resend/${receiving.address}` : publicMailbox;
+  private constructor(private readonly repository: PostgresInbox, classifier?: Classifier,
+    readonly receiving?: ResendMailbox, queueSummaries = false) {
+    this.mailbox = receiving ? `resend/${receiving.address}` : publicMailbox + (queueSummaries ? '/summaries' : '');
     if (classifier) {
       this.worker = new Worker(this.repository, receiving ?? new DemoMailbox(), classifier, new ChangeEvents(),
-        recipient, receiving ? 'verified-deliveries' : 'samples');
+        recipient, receiving ? 'verified-deliveries' : 'samples', queueSummaries);
     }
   }
 
-  static async open(repository: PostgresInbox, classifier?: Classifier, receiving?: ResendMailbox): Promise<PublicPriorityInbox> {
-    const inbox = new PublicPriorityInbox(repository, classifier, receiving);
+  static async open(repository: PostgresInbox, classifier?: Classifier, receiving?: ResendMailbox,
+    queueSummaries = false): Promise<PublicPriorityInbox> {
+    const inbox = new PublicPriorityInbox(repository, classifier, receiving, queueSummaries);
     if (!receiving) {
       for (const delivery of deliveries) await repository.accept(inbox.mailbox, delivery.name, delivery.receivedAt);
     }

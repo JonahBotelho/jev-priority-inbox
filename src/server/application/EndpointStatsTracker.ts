@@ -11,6 +11,9 @@ const trackedMethods = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']);
 
 export class EndpointStatsTracker {
   static readonly trackedCatalog: readonly TrackedRoute[] = [
+    { method: 'POST', endpoint: '/v1/summary-jobs/claim' },
+    { method: 'POST', endpoint: '/v1/summary-jobs/renew' },
+    { method: 'POST', endpoint: '/v1/summary-jobs/complete' },
     { method: 'GET', endpoint: '/v1/health' },
     { method: 'GET', endpoint: '/v1/priority' },
     { method: 'POST', endpoint: '/v1/inbound' },

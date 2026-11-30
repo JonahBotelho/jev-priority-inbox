@@ -9,6 +9,7 @@ export const portalText = {
   refresh: 'Refresh', refreshing: 'Refreshing…',
   endpointStats: 'API Endpoint Statistics', emptyEndpointStats: 'No tracked API requests recorded yet.',
   endpointStatsUnavailable: 'API endpoint statistics are temporarily unavailable.',
+  localModelUsage: 'Local model usage', qwenCalls: 'Qwen calls', emailsSummarized: 'Emails summarized',
   usageLabel: 'API usage',
   usageSummary: (used: number, limit: number) => `${used} / ${limit} free API calls used`,
   usageExceededSummary: (used: number, limit: number) => `${used} API calls used (${limit} free exhausted)`,

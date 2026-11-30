@@ -53,6 +53,16 @@ export function AdminDashboard({ describeError }: { describeError: DescribeError
 
     {data ? <>
       <EndpointStatisticsSection endpoints={Array.isArray(data.endpoints) ? data.endpoints : undefined} />
+      {data.localModel && <>
+        <hr className="portal-divider" />
+        <section aria-labelledby="local-model-heading">
+          <h2 id="local-model-heading">{labels.localModelUsage}</h2>
+          <div className="portal-table-wrap"><table>
+            <thead><tr><th>{labels.qwenCalls}</th><th>{labels.emailsSummarized}</th></tr></thead>
+            <tbody><tr><td>{data.localModel.calls.toLocaleString()}</td><td>{data.localModel.emailsSummarized.toLocaleString()}</td></tr></tbody>
+          </table></div>
+        </section>
+      </>}
       <hr className="portal-divider" />
       <RegisteredUsersSection users={data.users} />
     </> : !error && <p className="portal-muted">{en.loading}</p>}

@@ -96,6 +96,7 @@ body { margin: 0; }
   border-top: 1px solid #dce2d9; font-size: 14px; line-height: 1.45; overflow-wrap: anywhere;
 }
 .routine-list .email-time { display: flex; gap: 5px; }
+.routine-list .email-text { padding: 4px 0 0; }
 .routine-group .inbox-status { padding-block: 8px 16px; border: 0; background: transparent; }
 
 @media (max-width: 640px) {

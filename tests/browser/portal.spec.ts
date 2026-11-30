@@ -202,10 +202,16 @@ test('an administrator lands on Admin dashboard, sees server-side endpoint stats
   await expect(page).toHaveURL('/admin');
   await expect(page.getByRole('heading', {name:text.adminDashboard})).toBeVisible();
   const endpointRegion = page.getByRole('region', { name: text.endpointStats });
+  const localModel = page.getByRole('region', { name: text.localModelUsage });
+  await expect(localModel.getByRole('columnheader')).toHaveText([text.qwenCalls, text.emailsSummarized]);
+  await expect(localModel.getByRole('cell')).toHaveText(['0', '0']);
   const usersRegion = page.getByRole('region', { name: text.accounts });
   await expect(endpointRegion).toBeVisible();
   await expect(usersRegion).toBeVisible();
-  await expect(endpointRegion.locator('tbody tr')).toHaveCount(15);
+  await expect(endpointRegion.locator('tbody tr')).toHaveCount(18);
+  for (const action of ['claim', 'renew', 'complete']) {
+    await expect(endpointRegion.getByRole('cell', { name: '/v1/summary-jobs/' + action, exact: true })).toBeVisible();
+  }
   const shares = await endpointRegion.locator('.portal-share span').allTextContents();
   const totalShare = shares.reduce((sum, share) => sum + parseFloat(share), 0);
   expect(Math.abs(totalShare - 100)).toBeLessThan(1);
